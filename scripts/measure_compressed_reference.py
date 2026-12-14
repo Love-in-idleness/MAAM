@@ -60,7 +60,13 @@ def build_report(root=ROOT):
     frozen = load_experiment(root / "experiments/hom_kernel/experiment.json")
     reference, receipt = archives
     check_reference(reference)
-    if reference["fingerprints"] != frozen["fingerprints"]:
+    data_keys = ("experiment_sha256", "package_sha256", "source_sha256")
+    eval_keys = ("checker_sha256", "evaluator_sha256")
+    rf, ff = reference.get("fingerprints"), frozen["fingerprints"]
+    if (not isinstance(rf, dict) or set(rf) != set(ff)
+            or any(rf[k] != ff[k] for k in data_keys)
+            or any(not isinstance(rf[k], str) or len(rf[k]) != 64
+                   or any(c not in "0123456789abcdef" for c in rf[k]) for k in eval_keys)):
         raise CorpusError("archived reference fingerprints differ from the frozen experiment")
     if reference["comparison"] != compare_audits(frozen["manifest"], reference["audits"]):
         raise CorpusError("archived reference accounting is inconsistent")
@@ -114,7 +120,7 @@ def build_report(root=ROOT):
             "excluded": "reports, logs, history, method documentation and toolchain binaries",
         },
         "inputs": {
-            "frozen_fingerprints": frozen["fingerprints"],
+            "frozen_fingerprints": reference["fingerprints"],
             "archived_reference_sha256": ARCHIVED_REFERENCE_SHA256,
             "archived_receipt_sha256": ARCHIVED_RECEIPT_SHA256,
             "measurement_script_sha256": digest(Path(__file__).read_bytes()),

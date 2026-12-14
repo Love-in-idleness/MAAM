@@ -2,6 +2,7 @@
 """Two-goal DeepSeek shortening pilot over verified, unchanged old-tool contexts."""
 import argparse
 from decimal import Decimal
+import http.client
 import json
 import os
 from pathlib import Path
@@ -106,6 +107,8 @@ def _decision(raw, request):
             return {"action": "retain", "request_sha256": request["request_sha256"],
                     "reason": output["reason"]}, None
         if output["action"] == "candidate" and output["proof"].strip():
+            if len(output["proof"].encode()) > request["inner_request"]["budget"]["max_proof_bytes"]:
+                return None, "proof_byte_limit"
             return {"action": "candidate", "request_sha256": request["request_sha256"],
                     "proof": output["proof"], "bridge": output["reason"]}, None
     except (ValueError, AttributeError):
@@ -238,7 +241,7 @@ def execute_next(output, key_file):
                    "raw_sha256": None, "observation": None}
         try:
             code, request_id, raw = deepseek.response(key, payload, TIMEOUT)
-        except OSError:
+        except (OSError, http.client.HTTPException):
             receipt["error"] = "provider_request_failed"
         else:
             if request_id and key[:20] in request_id:

@@ -35,7 +35,7 @@ def parser():
     p.add_argument("--body-unwrapped", type=int)
     p = commands.add_parser("validate")
     p.add_argument("corpus")
-    p = commands.add_parser("score-index", help="evaluate a Mathlib declaration in a measured SQLite index")
+    p = commands.add_parser("score-index", help="evaluate a Lean declaration in a measured SQLite index")
     p.add_argument("--index", required=True)
     p.add_argument("--name", required=True)
     p = commands.add_parser("efficiency", help="finite hypergraph minimum proof efficiency")
@@ -105,6 +105,31 @@ def parser():
     p.add_argument("--expand-prefix", action="append", default=[])
     p.add_argument("--runner", choices=("lake", "lean"), default="lake")
     p.add_argument("--timeout", type=int, default=600)
+    p = commands.add_parser("external-discover", help="discover a cross-paper reuse cohort across external Lean 4 / Lake repos")
+    p.add_argument("--package-root", required=True, help="shared theory library root (e.g., PaperLib)")
+    p.add_argument("--papers-root", action="append", required=True, help="paper project or period repository root (repeatable)")
+    p.add_argument("--study-id", default="external-cross-paper-reuse")
+    p.add_argument("--package-prefix", action="append", default=[], help="shared package module prefix (repeatable)")
+    p.add_argument("--candidate-subset-prefix", action="append", default=[], help="restrict declared candidate package to prefix (repeatable)")
+    p.add_argument("--assumption-prefix", action="append", default=None, help="declared assumption / megatheorem module prefix (repeatable)")
+    p.add_argument("--baseline", action="append", default=[], help="optional no-package baseline mapping PAPER_ID=DIR (repeatable)")
+    p.add_argument("--include-non-reusing", action="store_true", help="include discovered papers with zero imports from the shared package")
+    p.add_argument("--output", help="write the cohort manifest to a new file")
+    p = commands.add_parser("external-reuse", help="evaluate cross-paper package reuse, stratified axioms, and whole-package compression")
+    p.add_argument("--manifest", help="frozen cross-paper reuse cohort manifest JSON")
+    p.add_argument("--package-root", help="shared theory library root (when discovering on the fly)")
+    p.add_argument("--papers-root", action="append", default=[], help="paper project or period repository root (repeatable)")
+    p.add_argument("--study-id", default="external-cross-paper-reuse")
+    p.add_argument("--package-prefix", action="append", default=[])
+    p.add_argument("--candidate-subset-prefix", action="append", default=[])
+    p.add_argument("--assumption-prefix", action="append", default=None)
+    p.add_argument("--baseline", action="append", default=[], help="optional no-package baseline mapping PAPER_ID=DIR (repeatable)")
+    p.add_argument("--include-non-reusing", action="store_true")
+    p.add_argument("--verify-lean", action="store_true", help="run ExternalAudit.lean kernel dependency and stratified axiom audit")
+    p.add_argument("--lean", help="explicit Lean executable path (defaults to each project's lean-toolchain)")
+    p.add_argument("--no-compile-in-temp", action="store_true", help="expect prebuilt .olean files instead of compiling in a temp dir")
+    p.add_argument("--timeout", type=int, default=180)
+    p.add_argument("--output", help="write the report to a new file")
     return root
 
 
@@ -141,6 +166,11 @@ def as_text(report):
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
+        output = getattr(args, "output", None)
+        if output:
+            out_path = Path(output)
+            if out_path.exists() or out_path.is_symlink():
+                raise FileExistsError(f"output already exists: {out_path}")
         if args.command == "metrics":
             report = direct_metrics(args.signature_wrapped, args.body_wrapped,
                                     args.signature_unwrapped, args.body_unwrapped)
@@ -182,6 +212,56 @@ def main(argv=None):
             from .lean import export
             report = export(args.project, args.module, args.corpus_output, targets=args.target,
                             expand_prefixes=args.expand_prefix, runner=args.runner, timeout=args.timeout)
+        elif args.command in {"external-discover", "external-reuse"}:
+            from .cross_paper_reuse import discover_reuse_cohort, evaluate_cohort
+
+            def _parse_baselines(items):
+                mapping = {}
+                for item in items:
+                    if "=" not in item:
+                        raise CorpusError("baseline mapping must use PAPER_ID=DIR format")
+                    pid, _, bdir = item.partition("=")
+                    if not pid.strip() or not bdir.strip():
+                        raise CorpusError("baseline mapping must use nonempty PAPER_ID=DIR")
+                    mapping[pid.strip()] = bdir.strip()
+                return mapping
+
+            if args.command == "external-discover":
+                report = discover_reuse_cohort(
+                    args.package_root,
+                    args.papers_root,
+                    study_id=args.study_id,
+                    package_prefixes=args.package_prefix or None,
+                    candidate_subset_prefixes=args.candidate_subset_prefix or None,
+                    declared_assumption_prefixes=args.assumption_prefix,
+                    baseline_roots=_parse_baselines(args.baseline) or None,
+                    only_reusing_papers=not args.include_non_reusing,
+                )
+            else:
+                if args.manifest and (args.package_root or args.papers_root):
+                    raise CorpusError("specify either --manifest or --package-root/--papers-root, not both")
+                if args.manifest:
+                    source_cohort = args.manifest
+                elif args.package_root and args.papers_root:
+                    source_cohort = discover_reuse_cohort(
+                        args.package_root,
+                        args.papers_root,
+                        study_id=args.study_id,
+                        package_prefixes=args.package_prefix or None,
+                        candidate_subset_prefixes=args.candidate_subset_prefix or None,
+                        declared_assumption_prefixes=args.assumption_prefix,
+                        baseline_roots=_parse_baselines(args.baseline) or None,
+                        only_reusing_papers=not args.include_non_reusing,
+                    )
+                else:
+                    raise CorpusError("external-reuse requires --manifest or both --package-root and --papers-root")
+                report = evaluate_cohort(
+                    source_cohort,
+                    verify_lean=args.verify_lean,
+                    lean=args.lean,
+                    compile_in_temp=not args.no_compile_in_temp,
+                    timeout=args.timeout,
+                )
         elif args.command == "ablation":
             from .ablation import run_study
             from shutil import which
@@ -218,7 +298,9 @@ def main(argv=None):
         output = getattr(args, "output", None)
         if output:
             # Do not accidentally overwrite a corpus, source file, or previous report.
-            with Path(output).open("x", encoding="utf-8") as handle:
+            out_path = Path(output)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            with out_path.open("x", encoding="utf-8") as handle:
                 handle.write(rendered)
         else:
             print(rendered, end="")

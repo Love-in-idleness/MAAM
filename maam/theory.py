@@ -58,6 +58,7 @@ def inside(root: Path, relative, label):
     nonempty_string(relative, label)
     if Path(relative).is_absolute():
         raise CorpusError(f"{label} must be relative to the experiment directory")
+    root = Path(root).resolve()
     path = (root / relative).resolve()
     if not path.is_relative_to(root):
         raise CorpusError(f"{label} leaves the experiment directory")
@@ -244,7 +245,7 @@ def run_experiment(path: str | Path, *, lean="lean") -> dict:
                                  timeout=15, check=False, env=tool_env)
     except subprocess.TimeoutExpired as exc:
         raise CorpusError("Lean version check timed out") from exc
-    match = re.search(r"version (\d+\.\d+\.\d+)", version.stdout)
+    match = re.search(r"version (\d+\.\d+\.\d+)(?:[^0-9A-Za-z.-]|$)", version.stdout)
     if version.returncode or match is None or match.group(1) != manifest["lean_version"]:
         raise CorpusError(f"experiment requires Lean {manifest['lean_version']}: {version.stdout.strip()}")
     report = {
@@ -305,7 +306,7 @@ def run_experiment(path: str | Path, *, lean="lean") -> dict:
                 }
                 config_path, audit_path = work / "audit-input.json", work / "audit-output.json"
                 config_path.write_text(json.dumps(config), encoding="utf-8")
-                _command([executable, "--run", str(CHECKER), str(config_path), str(audit_path)],
+                _command([executable, "--run", str(CHECKER.resolve()), str(config_path), str(audit_path)],
                          work, env, resources, deadline, f"{condition}:audit", report["trace"])
                 audit = read_object(audit_path)
                 if audit.get("lean_version") != manifest["lean_version"]:

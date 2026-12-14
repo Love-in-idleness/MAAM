@@ -12,6 +12,11 @@ from maam.migration import canonical, save_new
 from maam.transfer import prepare, run
 
 
+def require(condition, message="transfer smoke check failed"):
+    if not condition:
+        raise AssertionError(message)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
@@ -37,10 +42,10 @@ def main():
         return 200, "offline-fixture", canonical(value)
 
     result = run(args.output, "development", transport=transport, count_input=counting)
-    assert result["stages"]["development"]["complete"], result
-    assert all(t["status"] == "verified" for t in result["stages"]["development"]["generation"]["tasks"]), result
-    assert len(calls) == 9 and result["stages"]["reserved"]["generation"]["calls"] == 0, result
-    assert not result["ledger"]["provider_evidence"] and not result["held_out_effectiveness_claim"]
+    require(result["stages"]["development"]["complete"], result)
+    require(all(t["status"] == "verified" for t in result["stages"]["development"]["generation"]["tasks"]), result)
+    require(len(calls) == 9 and result["stages"]["reserved"]["generation"]["calls"] == 0, result)
+    require(not result["ledger"]["provider_evidence"] and not result["held_out_effectiveness_claim"], result)
     summary = {"status": "passed", "verification": "actual isolated Lean",
                "generation_usage": "synthetic transport and input allowances; no provider calls",
                "reserved_solver_attempts": 0, "result": result}

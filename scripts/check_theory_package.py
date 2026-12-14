@@ -15,22 +15,27 @@ sys.path.insert(0, str(ROOT))
 from maam.theory import CORE_AXIOMS, load_experiment, run_experiment
 
 
+def require(condition, message="theory package check failed"):
+    if not condition:
+        raise AssertionError(message)
+
+
 def check_reference(report):
-    assert report["status"] == "verified_reference_comparison", report
-    assert report["comparison"]["search_performed"] is False
-    assert report["comparison"]["held_out_evaluation"] is False
+    require(report["status"] == "verified_reference_comparison", report)
+    require(report["comparison"]["search_performed"] is False, "search_performed must be False")
+    require(report["comparison"]["held_out_evaluation"] is False, "held_out_evaluation must be False")
     for condition in ("baseline", "treatment"):
         audit = report["audits"][condition]
-        assert set(audit["axioms_used"]) <= set(CORE_AXIOMS)
-        assert all(t["goal_preserved"] for t in audit["targets"])
-        assert all(t["source"]["body_tokens"] > 0 for t in audit["targets"])
+        require(set(audit["axioms_used"]) <= set(CORE_AXIOMS), f"unexpected axioms in {condition}")
+        require(all(t["goal_preserved"] for t in audit["targets"]), f"goal not preserved in {condition}")
+        require(all(t["source"]["body_tokens"] > 0 for t in audit["targets"]), f"empty body_tokens in {condition}")
     candidate_sources = report["audits"]["treatment"]["sources"]
-    assert any(s["module"] == "Candidate" and s["source_tokens"] > 0 for s in candidate_sources)
+    require(any(s["module"] == "Candidate" and s["source_tokens"] > 0 for s in candidate_sources), "Candidate source_tokens missing")
     comparison = report["comparison"]
-    assert comparison["source_ledger"]["treatment_including_package_tokens"] == sum(
+    require(comparison["source_ledger"]["treatment_including_package_tokens"] == sum(
         s["source_tokens"] for s in candidate_sources
-    )
-    assert comparison["training_eligibility"].startswith("reference demonstration")
+    ), "treatment_including_package_tokens mismatch")
+    require(comparison["training_eligibility"].startswith("reference demonstration"), "training_eligibility mismatch")
 
 
 def negative_cases():
@@ -72,9 +77,9 @@ def negative_cases():
             manifest_path = work / "experiment.json"
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             report = run_experiment(manifest_path)
-            assert report["status"] == "rejected", (label, report)
-            assert expected in report["failure"]["message"], (label, report)
-            assert report["comparison"] is None
+            require(report["status"] == "rejected", (label, report))
+            require(expected in report["failure"]["message"], (label, report))
+            require(report["comparison"] is None, (label, report))
             outcomes[label] = {
                 "status": report["status"],
                 "kind": report["failure"]["kind"],
@@ -94,7 +99,7 @@ def main():
     report = json.loads(Path(args.report).read_text())
     check_reference(report)
     frozen = load_experiment(ROOT / "experiments" / "hom_kernel" / "experiment.json")
-    assert report["fingerprints"] == frozen["fingerprints"], "reference report is stale"
+    require(report["fingerprints"] == frozen["fingerprints"], "reference report is stale")
     outcomes = negative_cases()
     Path(args.negative_output).write_text(json.dumps({
         "status": "passed",

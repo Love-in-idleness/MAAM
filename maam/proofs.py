@@ -125,7 +125,14 @@ class ProofSystem:
             return {"status": "unreachable_goals", "goals": unavailable, "net_savings": None}
         saved = sum(before[g] - after[g] for g in goals)
         construction = before[name]
+        net = saved - construction
+
+        def json_safe(value: int):
+            if abs(value).bit_length() <= 3300:
+                return value
+            return {"sign": -1 if value < 0 else 1, **integer_summary(abs(value))}
+
         return {"status": "evaluated", "name": name, "goals": goals,
-                "gross_savings": saved, "construction_cost": construction,
-                "net_savings": saved - construction,
+                "gross_savings": json_safe(saved), "construction_cost": json_safe(construction),
+                "net_savings": json_safe(net),
                 "attribution": "MAAM operational extension; not a published Freedman metric"}

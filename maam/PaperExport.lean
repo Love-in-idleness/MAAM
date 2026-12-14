@@ -139,9 +139,15 @@ def uniqueStarts (starts : Array Nat) : Array Nat := Id.run do
     if result.back? != some pos then result := result.push pos
   return result
 
-partial def hasLocalModifier : Syntax → Bool
-  | .node _ kind args => kind == `Lean.Parser.Term.local || args.any hasLocalModifier
-  | _ => false
+def hasLocalModifier (cmd : Syntax) : Bool :=
+  if h : 2 < cmd.getArgs.size then
+    let attrKind := cmd.getArgs[2]
+    attrKind.getKind == `Lean.Parser.Term.attrKind &&
+      attrKind.getArgs.any fun arg =>
+        arg.getKind == `Lean.Parser.Term.local ||
+        arg.getArgs.any (·.getKind == `Lean.Parser.Term.local)
+  else
+    false
 
 -- Replay only parser context: proofs and definitions are never re-elaborated.
 -- Global/scoped syntax is already present in the imported fixed environment;
@@ -180,7 +186,7 @@ def parseSource (env : Environment) (fileName source : String) : IO Source := do
         starts := starts ++ commandStarts
         coreStarts := coreStarts ++ leaves cmd true
         let localSyntax := (kind.endsWith ".notation" || kind.endsWith ".mixfix" || kind.endsWith ".syntax") && hasLocalModifier cmd
-        if ["Lean.Parser.Command.namespace", "Lean.Parser.Command.section", "Lean.Parser.Command.end", "Lean.Parser.Command.open", "Lean.Parser.Command.set_option"].contains kind || localSyntax then
+        if ["Lean.Parser.Command.namespace", "Lean.Parser.Command.section", "Lean.Parser.Command.noncomputableSection", "Lean.Parser.Command.end", "Lean.Parser.Command.open", "Lean.Parser.Command.set_option"].contains kind || localSyntax then
           Lean.Elab.Frontend.elabCommandAtFrontend cmd
           if (← Lean.Elab.Frontend.getCommandState).messages.hasErrors then
             contextError := some s!"parser context replay failed: {kind}"
@@ -286,7 +292,8 @@ def exportAll (env : Environment) (mod scope sourceRoot output revision : String
     seen := seen.insert name
     if name == sortName then
       handle.putStrLn <| (Json.mkObj [("record", toJson "node"), ("name", toJson name.toString),
-        ("kind", toJson "primitive"), ("signature", Json.mkObj []), ("body", Json.null)]).compress
+        ("kind", toJson "primitive"), ("signature", Json.mkObj []), ("body", Json.null),
+        ("source", Json.mkObj [("status", toJson "primitive")])]).compress
       continue
     let some info := env.find? name | throw <| IO.userError s!"unknown declaration {name}"
     let moduleName := (env.getModuleIdxFor? name).map (fun i => moduleNames[i.toNat]!) |>.getD ""

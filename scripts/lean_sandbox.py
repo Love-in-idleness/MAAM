@@ -1,64 +1,56 @@
-#!/usr/bin/python3
-"""Run pinned Lean with only its toolchain, checker and attempt directory visible."""
+#!/usr/bin/env python3
+"""Run pinned Lean with readonly frozen inputs and a separate scratch output directory."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import pwd
-import stat
 import sys
 import tempfile
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-SYSROOT = (Path(pwd.getpwuid(os.getuid()).pw_dir) / ".elan" / "toolchains"
-           / "leanprover--lean4---v4.24.0")
-CHECKER = Path(__file__).resolve().parents[1] / "maam" / "PackageCheck.lean"
-BWRAP = "/usr/bin/bwrap"
+from maam import lean_sandbox as _sandbox
+
+
+def _default_sysroot():
+    elan_home = os.environ.get("ELAN_HOME")
+    base = Path(elan_home) if elan_home else Path(pwd.getpwuid(os.getuid()).pw_dir) / ".elan"
+    return base / "toolchains" / "leanprover--lean4---v4.24.0"
+
+
+SYSROOT = _default_sysroot()
+CHECKER = ROOT / "maam" / "PackageCheck.lean"
+BWRAP = _sandbox.BWRAP
 
 
 def attempt_directory(cwd):
-    directory = Path(cwd)
-    info = directory.lstat()
-    resolved = directory.resolve(strict=True)
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
-            or resolved.parent != Path(tempfile.gettempdir()).resolve()
-            or not resolved.name.startswith("maam-attempt-")):
-        raise ValueError("compilation requires an owned, direct maam-attempt-* temporary directory")
-    return resolved
+    return _sandbox._attempt(cwd)
 
 
-def build_command(arguments, cwd=None):
-    sysroot = SYSROOT.resolve(strict=True)
-    checker = CHECKER.resolve(strict=True)
-    executable = sysroot / "bin" / "lean"
-    if not executable.is_file() or not checker.is_file():
-        raise ValueError("the pinned Lean executable and package checker must exist")
-    arguments = list(arguments)
-    query = arguments in (["--version"], ["--print-prefix"])
-    directory = None if query else attempt_directory(Path.cwd() if cwd is None else cwd)
-    command = [BWRAP, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
-               "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
-               "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
-               "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
-               "--ro-bind", str(sysroot), str(sysroot),
-               "--ro-bind", str(checker), str(checker),
-               "--setenv", "PATH", str(sysroot / "bin") + ":/usr/bin",
-               "--setenv", "HOME", "/tmp", "--setenv", "TMPDIR", "/tmp",
-               "--setenv", "LANG", "C.UTF-8"]
-    if directory is not None:
-        command += ["--bind", str(directory), str(directory),
-                    "--setenv", "LEAN_PATH", str(directory), "--chdir", str(directory)]
-    else:
-        command += ["--chdir", "/"]
-    return command + ["--", str(executable), *arguments]
+@contextmanager
+def _synced():
+    old_sysroot, old_checker, old_bwrap = _sandbox.SYSROOT, _sandbox.CHECKER, _sandbox.BWRAP
+    _sandbox.SYSROOT = SYSROOT
+    _sandbox.CHECKER = CHECKER
+    _sandbox.BWRAP = BWRAP
+    try:
+        yield
+    finally:
+        _sandbox.SYSROOT = old_sysroot
+        _sandbox.CHECKER = old_checker
+        _sandbox.BWRAP = old_bwrap
+
+
+def build_command(arguments, cwd=None, *, scratch=None):
+    with _synced():
+        return _sandbox.build_command(arguments, cwd=cwd, scratch=scratch)
 
 
 def main():
-    try:
-        command = build_command(sys.argv[1:])
-        # Replacing this process lets the evaluator's timeout kill bubblewrap directly.
-        os.execv(BWRAP, command)
-    except (OSError, ValueError) as exc:
-        print("Lean sandbox refused: " + str(exc), file=sys.stderr)
-        return 2
+    with _synced():
+        return _sandbox.main()
 
 
 if __name__ == "__main__":

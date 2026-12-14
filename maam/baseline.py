@@ -96,7 +96,7 @@ def inventory_baseline(sessions, task_ids):
     missing = [t for t in task_ids if rows[t]["selected"] is None]
     tools = {p: digest((REPO / p).read_bytes()) for p in (
         "maam/baseline.py", "maam/migration.py", "maam/theory.py",
-        "maam/PackageCheck.lean", "scripts/lean_sandbox.py")}
+        "maam/PackageCheck.lean", "maam/lean_sandbox.py", "scripts/lean_sandbox.py")}
     metric = {"name": METRIC, "measured_field": "audit.sources[Proof].source_tokens",
               "checker_sha256": tools["maam/PackageCheck.lean"]}
     certificates = [rows[t]["selected"] for t in task_ids]

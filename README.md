@@ -29,6 +29,7 @@ The first command measures a supplied proof of `A ∧ B → B`, reporting reduct
 - [Proof Precompression & Portfolio Accounting](docs/PROOF_PRECOMPRESSION.md) — Complete-route measurement (`maam precompression --study ...`), charging shared modules once across optional adoption, mandatory delivery, and installed reuse.
 - [Grouped Proof Search Controller](docs/GROUPED_PROOF_SEARCH.md) — Shared preparation, freezing, control/treatment phases, and local shared helpers (`maam group-*`).
 - [Cross-Module Proof Refactoring](docs/PROOF_REFACTORING.md) — Extracting shared lemmas across archived group-theory proofs, verifying rewritten goals, and accounting over all 15 goal subsets (`maam refactor-proofs`).
+- [Cross-Paper Reuse & External Lean 4 Repositories](docs/EXTERNAL_REUSE.md) — Multi-repository Lake discovery, stratified core/megatheorem/sorry kernel auditing, and cross-paper whole-package compression (`maam external-discover`, `maam external-reuse`).
 - [Fixed-Snapshot Reproduction](docs/REPRODUCTION.md) — Mathlib snapshot (`d167cc6dc962ab340507362ea2f4bcfcff44f01b`) and monoid coverage experiments ([summary](reports/mathlib/summary.json), [status](results/reproduction_status.json)).
 
 ## Current Status

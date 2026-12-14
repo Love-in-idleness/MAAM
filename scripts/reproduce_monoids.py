@@ -11,6 +11,11 @@ sys.path.insert(0,str(ROOT))
 from maam.monoids import additive_lengths, coverage, free_sphere_worst, place_coverage
 
 
+def require(condition, message="monoid check failed"):
+    if not condition:
+        raise AssertionError(message)
+
+
 def main():
     radius=65536
     powers=[2**j for j in range(1,17)]
@@ -25,14 +30,14 @@ def main():
             result=coverage(lengths,budget)
             if name=="A1_powers_of_two":
                 expected=place_coverage(budget,2)
-                assert (result["right_censored"] and expected >= radius) or result["radius"]==expected
+                require((result["right_censored"] and expected >= radius) or result["radius"]==expected, "powers_of_two boundary mismatch")
             if name=="A1_squares":
-                assert max(lengths) <= 4
+                require(max(lengths) <= 4, "Lagrange four-square bound exceeded")
             curves.append({"model":name,"enumeration_radius":radius,**result})
     free_radius=12
     macros=[c*(2**j) for c in ("a","b") for j in range(1,4)]
     worst=free_sphere_worst(free_radius,("a","b"),macros)
-    assert worst==list(range(free_radius+1))
+    require(worst==list(range(free_radius+1)), "free_sphere_worst mismatch")
     for budget in range(13):
         curves.append({"model":"F2_unary_power_macros","enumeration_radius":free_radius,
                        **coverage(worst,budget)})

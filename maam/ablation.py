@@ -37,7 +37,9 @@ def load_study(path):
         raise CorpusError("study_id must be nonempty")
     if type(data.get("max_frontier_states")) is not int or data["max_frontier_states"] < 1:
         raise CorpusError("max_frontier_states must be a positive integer")
-    budget = data.get("measurement_budget", {})
+    budget = data.get("measurement_budget")
+    if not isinstance(budget, dict):
+        raise CorpusError("invalid measurement budget")
     for field in ("per_command_timeout_seconds", "total_timeout_seconds", "max_heartbeats"):
         if type(budget.get(field)) is not int or budget[field] <= 0:
             raise CorpusError("invalid measurement budget")
@@ -46,7 +48,8 @@ def load_study(path):
         raise CorpusError("ablation needs at least two variants")
     loaded, identities, shared = [], [], None
     for variant in variants:
-        if not isinstance(variant, dict) or not re.fullmatch(r"[a-z][a-z0-9_]*", variant.get("id", "")):
+        if (not isinstance(variant, dict) or not isinstance(variant.get("id"), str)
+                or not re.fullmatch(r"[a-z][a-z0-9_]*", variant["id"])):
             raise CorpusError("invalid variant id")
         identities.append(variant["id"])
         if variant.get("condition") not in {"baseline", "treatment"}:
@@ -65,7 +68,8 @@ def load_study(path):
         witnesses_path = frozen_file(path.parent, variant.get("witnesses"), "witnesses")
         witnesses = read_object(witnesses_path)
         pools = witnesses.get("tasks")
-        if witnesses.get("schema_version") != 1 or not isinstance(pools, dict) or set(pools) != {t["id"] for t in suite["tasks"]}:
+        if (type(witnesses.get("schema_version")) is not int or witnesses["schema_version"] != 1
+                or not isinstance(pools, dict) or set(pools) != {t["id"] for t in suite["tasks"]}):
             raise CorpusError("witnesses must list every frozen task exactly once")
         for pool in pools.values():
             if not isinstance(pool, list) or not 1 <= len(pool) <= suite["budget"]["max_attempts_per_task"]:
@@ -105,6 +109,10 @@ def measure_attempt(frozen, request, attempt, budget, *, lean="lean"):
     if evidence["status"] != "verified" or digest(source) != evidence["proof_sha256"]:
         raise CorpusError("inventory requires an unchanged verified proof")
     output = attempt / "measurement"
+    if output.exists():
+        if (output / "result.json").exists():
+            raise FileExistsError(f"measurement already exists: {output}")
+        shutil.rmtree(output)
     output.mkdir(exist_ok=False)
     result = {"status": "pending", "trace": [], "inventory": None,
               "proof_sha256": digest(source), "formal_result_sha256": digest((attempt / "result.json").read_bytes())}
@@ -146,7 +154,7 @@ def measure_attempt(frozen, request, attempt, budget, *, lean="lean"):
 
         try:
             version = command([executable, "--version"], "toolchain")
-            if not re.search(r"version " + re.escape(frozen["manifest"]["lean_version"]) + r"\b", version):
+            if not re.search(r"version " + re.escape(frozen["manifest"]["lean_version"]) + r"(?:[^0-9A-Za-z.-]|$)", version):
                 raise CorpusError("inventory toolchain mismatch")
             modules = [s["module"] for s in request["sources"]]
             for module in modules + ["Proof"]:
@@ -159,7 +167,7 @@ def measure_attempt(frozen, request, attempt, budget, *, lean="lean"):
             charged = (frozen["package"]["modules"] if request["condition"] == "treatment" else []) + ["Proof"]
             save_new(work / "input.json", {"moduleName": "Proof", "allowedModules": ["Init"] + modules + ["Proof"],
                                            "chargedModules": charged})
-            command([executable, "--run", str(INVENTORY), "input.json", "output.json"], "inventory")
+            command([executable, "--run", str(INVENTORY.resolve()), "input.json", "output.json"], "inventory")
             inventory = read_object(work / "output.json")
             if (inventory.get("lean_version") != frozen["manifest"]["lean_version"]
                     or inventory.get("module") != "Proof"
@@ -305,7 +313,7 @@ def run_variant(study, loaded, output, lean):
 def analyse_variants(study, variants):
     task_ids = [t["id"] for t in study["shared"]["tasks"]]
     by_id = {v["id"]: v for v in variants}
-    if set(by_id) != {v["variant"]["id"] for v in study["loaded"]}:
+    if len(by_id) != len(variants) or set(by_id) != {v["variant"]["id"] for v in study["loaded"]}:
         raise CorpusError("variant evidence set does not match the frozen study")
     for loaded in study["loaded"]:
         validate_variant(loaded, by_id[loaded["variant"]["id"]])
@@ -347,18 +355,25 @@ def validate_variant(loaded, evidence):
     if [r["id"] for r in evidence["tasks"]] != [t["id"] for t in tasks]:
         raise CorpusError("variant evidence has a different task set")
     packages = evidence["package_inventory"]
-    if packages is not None:
+    if packages is None:
+        if evidence["package_cost"] is not None:
+            raise CorpusError("package cost without package inventory is inconsistent")
+    else:
         expected = frozen["package"]["modules"] if variant["condition"] == "treatment" else []
-        if [m["module"] for m in packages] != expected:
+        if not isinstance(packages, list) or [m["module"] for m in packages] != expected:
             raise CorpusError("package inventory modules differ from the frozen condition")
         for module in packages:
             validate_module(module)
         fixed = evidence["package_cost"]
-        cost(fixed["source_tokens"], fixed["expr_nodes"])
+        if not isinstance(fixed, dict):
+            raise CorpusError("package cost must be an object")
+        cost(fixed.get("source_tokens"), fixed.get("expr_nodes"))
         if fixed["expr_nodes"] != sum(m["expr_nodes"] for m in packages):
             raise CorpusError("package expression ledger is inconsistent")
         if not packages and fixed != cost(0, 0):
             raise CorpusError("baseline must not charge a candidate package")
+        if packages and fixed["source_tokens"] < len(packages):
+            raise CorpusError("nonempty package must have positive source token cost")
     for task, row in zip(tasks, evidence["tasks"]):
         if any(row[k] != task[k] for k in task):
             raise CorpusError("task evidence changed the frozen goal or split")

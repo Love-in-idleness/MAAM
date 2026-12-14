@@ -15,8 +15,8 @@ import tempfile
 from .ablation import (cost, frontier_relation, measure_attempt, package_uses,
                        portfolio, validate_module)
 from .corpus import CorpusError
-from .independent import bundle, now, restore_bundle
-from .migration import (load_session, load_suite, proof_source, save_new, seal,
+from .independent import _canonical_inventory, bundle, now, restore_bundle
+from .migration import (canonical, load_session, load_suite, proof_source, save_new, seal,
                         session_report, start_session, submit_attempt, task_request, unseal)
 from .theory import digest, inside, read_object
 
@@ -54,9 +54,9 @@ def load_study(path):
         if set(sources) != set(package["modules"]):
             raise CorpusError("version sources must cover its whole package")
         for descriptor in sources.values():
-            frozen_path(path.parent, descriptor)
-            files.add(descriptor["path"])
-        files.add(item["package"]["path"])
+            src = frozen_path(path.parent, descriptor)
+            files.add(src.relative_to(path.parent).as_posix())
+        files.add(package_path.relative_to(path.parent).as_posix())
         parent = item["parent"]
         if type(item["introduced_round"]) is not int or not 0 <= item["introduced_round"] < len(rounds):
             raise CorpusError("invalid introduction round")
@@ -93,19 +93,33 @@ def load_study(path):
         elif variant["condition"] == "treatment" and version in versions:
             entry = versions[version]
             if (frozen["package"] != entry["package_data"]
-                    or any(suite["sources"].get(m) != d for m, d in entry["sources"].items())):
+                    or any(m not in suite["sources"]
+                           or suite["sources"][m]["sha256"] != d["sha256"]
+                           or inside(suite_path.parent, suite["sources"][m]["path"], "suite source")
+                              != inside(path.parent, d["path"], "version source")
+                           for m, d in entry["sources"].items())):
                 raise CorpusError("suite does not supply the registered version")
             if entry["introduced_round"] >= data["evaluation_round"]:
                 raise CorpusError("later-use evaluation must follow package introduction")
         else:
             raise CorpusError("unknown condition or package version")
-        files.update([variant["suite"]["path"], suite["package"]])
-        files.update(d["path"] for d in suite["sources"].values())
-        variants[key] = {**variant, "suite_path": suite_path, "frozen": frozen}
+
+        def rel_to_study(rel_path):
+            resolved = inside(suite_path.parent, rel_path, "suite file")
+            if not resolved.is_relative_to(path.parent):
+                raise CorpusError("suite file leaves the study directory")
+            return resolved.relative_to(path.parent).as_posix()
+
+        suite_rel = suite_path.relative_to(path.parent).as_posix()
+        files.add(suite_rel)
+        files.add(rel_to_study(suite["package"]))
+        files.update(rel_to_study(d["path"]) for d in suite["sources"].values())
+        variants[key] = {**variant, "suite_path": suite_path, "suite_rel": suite_rel, "frozen": frozen}
     if sum(v["condition"] == "baseline" for v in variants.values()) != 1 or len(variants) < 2:
         raise CorpusError("one baseline and at least one package condition are required")
-    if {v["version"] for v in variants.values() if v["version"]} != set(versions):
-        raise CorpusError("each registered version needs an evaluated condition")
+    used_versions = [v["version"] for v in variants.values() if v["version"] is not None]
+    if len(used_versions) != len(set(used_versions)) or set(used_versions) != set(versions):
+        raise CorpusError("each registered version needs exactly one evaluated condition")
     if data["evaluation_round"] != len(rounds) - 1:
         raise CorpusError("evaluation must be the final frozen round")
     order = data["launch_order"]
@@ -153,7 +167,7 @@ def prepare(study_path, root, workers, skill, freeze_commit, *, construction=Non
     for name in ("prompts", "launches", "returns", "raw-submissions", "feedback"):
         (root / name).mkdir()
     for key, variant in study["variants"].items():
-        start_session(root / "input" / variant["suite"]["path"], root / key,
+        start_session(root / "input" / variant["suite_rel"], root / key,
                       condition=variant["condition"], solver_id=data["solver"]["id"])
     for row in data["launch_order"]:
         folder = workers / row["worker"]
@@ -168,18 +182,25 @@ def prepare(study_path, root, workers, skill, freeze_commit, *, construction=Non
     return {"status": "prepared", "workers": len(data["launch_order"])}
 
 
-def run_record(root):
-    root = Path(root)
+def run_record(root, *, allow_evaluator_drift=False):
+    root = Path(root).resolve()
     record = unseal(root / "run.json")
     study = load_study(root / "input" / record["study_file"])
-    if (digest(study["path"].read_bytes()) != record["study_sha256"]
-            or evaluator_fingerprints() != record["evaluators"]):
+    if digest(study["path"].read_bytes()) != record["study_sha256"]:
+        raise CorpusError("frozen study or evaluator changed")
+    current = evaluator_fingerprints()
+    if allow_evaluator_drift:
+        recorded = record.get("evaluators")
+        if (not isinstance(recorded, dict) or set(recorded) != set(current)
+                or any(not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}", v) for v in recorded.values())):
+            raise CorpusError("frozen study or evaluator changed")
+    elif current != record["evaluators"]:
         raise CorpusError("frozen study or evaluator changed")
     return record, study
 
 
 def register(root, worker, agent_id):
-    root = Path(root)
+    root = Path(root).resolve()
     record, study = run_record(root)
     order = study["manifest"]["launch_order"]
     rows = [r for r in order if r["worker"] == worker]
@@ -203,14 +224,15 @@ def register(root, worker, agent_id):
 
 
 def verify_return(root, worker, number, *, lean="lean"):
-    root = Path(root)
+    root = Path(root).resolve()
     record, _ = run_record(root)
     if shutil.which(lean) is None or shutil.which("lean") is None:
         raise CorpusError("warm pinned Lean and expose child lean on PATH before submitting")
     row = unseal(root / "launches" / (worker + ".json"))
     session = root / row["variant"]
-    task = next(t for t in session_report(session)["tasks"] if t["id"] == row["task_id"])
-    limit = session_report(session)["budget"]["max_attempts_per_task"]
+    report = session_report(session)
+    task = next(t for t in report["tasks"] if t["id"] == row["task_id"])
+    limit = report["budget"]["max_attempts_per_task"]
     if (type(number) is not int or number > limit or task["selected"] is not None
             or len(task["attempts"]) + 1 != number):
         raise CorpusError("stop after first success; preserve consecutive attempts")
@@ -219,10 +241,30 @@ def verify_return(root, worker, number, *, lean="lean"):
     if request != task_request(session, row["task_id"]):
         raise CorpusError("worker request changed")
     raw = (folder / f"submission-{number:02d}.json").read_bytes()
-    submission = json.loads(raw)
-    if (submission["proof"] != (folder / f"proof-{number:02d}.lean").read_text()
-            or submission["bridge"] != (folder / f"bridge-{number:02d}.txt").read_text().strip()):
+    try:
+        submission = json.loads(raw)
+    except ValueError as exc:
+        raise CorpusError(f"invalid submission JSON: {exc}") from exc
+    if not isinstance(submission, dict):
+        raise CorpusError("submission must be an object")
+    try:
+        canonical(submission)
+    except (TypeError, ValueError) as exc:
+        raise CorpusError(f"submission is not canonical JSON: {exc}") from exc
+    if set(submission) - {"task_id", "request_sha256", "proof", "bridge", "generation"}:
+        raise CorpusError("submission has unsupported fields; targets and budgets are controller-owned")
+    if submission.get("task_id") != row["task_id"] or submission.get("request_sha256") != request["request_sha256"]:
+        raise CorpusError("submission belongs to a different task, condition or frozen session")
+    proof = (folder / f"proof-{number:02d}.lean").read_text(encoding="utf-8")
+    bridge = (folder / f"bridge-{number:02d}.txt").read_text(encoding="utf-8").strip()
+    if not isinstance(submission.get("proof"), str) or not submission["proof"]:
+        raise CorpusError("proof must be a nonempty string")
+    if not isinstance(submission.get("bridge"), str) or not submission["bridge"]:
+        raise CorpusError("bridge must be a nonempty string")
+    if submission["proof"] != proof or submission["bridge"] != bridge:
         raise CorpusError("returned proof or bridge differs from packaged submission")
+    if len(proof.encode()) > request["budget"]["max_proof_bytes"]:
+        raise CorpusError("proof exceeds the frozen response-size budget")
     stem = f"{worker}-{number:03d}.json"
     with (root / "raw-submissions" / stem).open("xb") as out:
         out.write(raw)
@@ -238,7 +280,7 @@ def verify_return(root, worker, number, *, lean="lean"):
 
 
 def measure(root, *, lean="lean"):
-    root = Path(root)
+    root = Path(root).resolve()
     _, study = run_record(root)
     outcomes = []
     for key in study["variants"]:
@@ -268,10 +310,10 @@ def dependency_paths(proof, packages):
     return {name: paths[name] for name in sorted(candidates & paths.keys())}
 
 
-def measured_variant(root, key, variant):
-    session = Path(root) / key
-    report = session_report(session)
-    _, _, frozen = load_session(session)
+def measured_variant(root, key, variant, *, allow_evaluator_drift=False):
+    session = Path(root).resolve() / key
+    report = session_report(session, allow_evaluator_drift=allow_evaluator_drift)
+    _, _, frozen = load_session(session, allow_evaluator_drift=allow_evaluator_drift)
     rows, components, packages, uses = [], None, None, []
     seconds = {"verification": 0.0, "inventory": 0.0}
     for task in report["tasks"]:
@@ -284,7 +326,7 @@ def measured_variant(root, key, variant):
             attempt = session / event["artifact"]
             result = unseal(attempt / "result.json")
             submission = read_object(attempt / "submission.json")
-            request = task_request(session, task["id"])
+            request = task_request(session, task["id"], allow_evaluator_drift=allow_evaluator_drift)
             if digest(proof_source(request, submission["proof"]).encode()) != result["proof_sha256"]:
                 raise CorpusError("proof differs from its canonical submitted term")
             seconds["verification"] += sum(c["seconds"] for c in result["trace"])
@@ -338,15 +380,15 @@ def measured_variant(root, key, variant):
             "uses": uses, "verification_seconds": seconds}
 
 
-def summarize(root):
-    root = Path(root)
-    record, study = run_record(root)
+def summarize(root, *, allow_evaluator_drift=False):
+    root = Path(root).resolve()
+    record, study = run_record(root, allow_evaluator_drift=allow_evaluator_drift)
     data = study["manifest"]
     actual_skill = {str(p.relative_to(root / "worker-skill")): digest(p.read_bytes())
                     for p in (root / "worker-skill").rglob("*") if p.is_file()}
     if actual_skill != data["worker_skill_sha256"]:
         raise CorpusError("archived worker skill changed")
-    reports = {k: session_report(root / k) for k in study["variants"]}
+    reports = {k: session_report(root / k, allow_evaluator_drift=allow_evaluator_drift) for k in study["variants"]}
     expected, agents, failures, complete = set(), set(), [], True
     for index, row in enumerate(data["launch_order"]):
         launch_path = root / "launches" / (row["worker"] + ".json")
@@ -363,7 +405,7 @@ def summarize(root):
             raise CorpusError("launch violates the fresh-context protocol")
         agents.add(launch["agent_id"])
         task = next(t for t in reports[row["variant"]]["tasks"] if t["id"] == row["task_id"])
-        request = task_request(root / row["variant"], row["task_id"])
+        request = task_request(root / row["variant"], row["task_id"], allow_evaluator_drift=allow_evaluator_drift)
         complete &= bool(task["selected"] or len(task["attempts"]) == request["budget"]["max_attempts_per_task"])
         succeeded = False
         for event in task["attempts"]:
@@ -391,7 +433,8 @@ def summarize(root):
             raise CorpusError("extra or missing attempt records")
     if {p.stem for p in (root / "launches").iterdir()} - {r["worker"] for r in data["launch_order"]}:
         raise CorpusError("unregistered worker record")
-    variants = [measured_variant(root, k, v) for k, v in study["variants"].items()]
+    variants = [measured_variant(root, k, v, allow_evaluator_drift=allow_evaluator_drift)
+                for k, v in study["variants"].items()]
     coverage = {v["id"]: {"verified": [r["id"] for r in v["tasks"] if any(a["status"] == "verified" for a in r["attempts"])],
                 "measured": [r["id"] for r in v["tasks"] if any(a["cost"] is not None for a in r["attempts"])]} for v in variants}
     complete &= all(c["verified"] == c["measured"] for c in coverage.values())
@@ -438,7 +481,7 @@ def export_run(root, output):
     summary = summarize(root)
     if summary["status"] != "completed":
         raise CorpusError("cannot export an incomplete cohort or missing inventories")
-    root, output = Path(root), Path(output)
+    root, output = Path(root).resolve(), Path(output)
     output.mkdir(parents=True, exist_ok=False)
     _, study = run_record(root)
     save_new(output / "summary.json", summary)
@@ -456,14 +499,14 @@ def export_run(root, output):
     return summary
 
 
-def restore_archive(archive, root):
-    archive, root = Path(archive), Path(root)
+def restore_archive(archive, root, *, allow_evaluator_drift=True):
+    archive, root = Path(archive).resolve(), Path(root).resolve()
     root.mkdir(parents=True, exist_ok=False)
     restore_bundle(read_object(archive / "controller.json"), root)
-    _, study = run_record(root)
+    _, study = run_record(root, allow_evaluator_drift=allow_evaluator_drift)
     for key in study["variants"]:
         restore_bundle(read_object(archive / (key + ".json")), root / key)
-    result = summarize(root)
+    result = summarize(root, allow_evaluator_drift=allow_evaluator_drift)
     if result != read_object(archive / "summary.json"):
         raise CorpusError("summary differs from complete archived evidence")
     return result
@@ -474,15 +517,15 @@ def replay_archive(archive, output, *, lean="lean"):
     output.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory() as temp:
         original = Path(temp) / "original"
-        summary = restore_archive(archive, original)
-        _, study = run_record(original)
+        summary = restore_archive(archive, original, allow_evaluator_drift=True)
+        _, study = run_record(original, allow_evaluator_drift=True)
         for key, variant in study["variants"].items():
             start_session(variant["suite_path"], output / key, condition=variant["condition"],
                           solver_id="evolution-archive-replay", mode="supplied_reference")
         cases = []
         for row in study["manifest"]["launch_order"]:
             key, tid = row["variant"], row["task_id"]
-            old_task = next(t for t in session_report(original / key)["tasks"] if t["id"] == tid)
+            old_task = next(t for t in session_report(original / key, allow_evaluator_drift=True)["tasks"] if t["id"] == tid)
             for event in old_task["attempts"]:
                 old_path = original / key / event["artifact"]
                 old = unseal(old_path / "result.json")
@@ -492,12 +535,14 @@ def replay_archive(archive, output, *, lean="lean"):
                 new = submit_attempt(output / key, submission, lean=lean)
                 matched = new["status"] == old["status"] and new["proof_sha256"] == old["proof_sha256"]
                 if old["status"] == "verified":
-                    _, _, frozen = load_session(output / key)
-                    measured = measure_attempt(frozen, request, new["artifact"], study["manifest"]["measurement_budget"], lean=lean)
-                    expected = unseal(old_path / "measurement/result.json")
-                    matched &= measured["status"] == expected["status"] == "measured" and measured["inventory"] == expected["inventory"]
+                    if new["status"] == "verified":
+                        _, _, frozen = load_session(output / key)
+                        measured = measure_attempt(frozen, request, new["artifact"], study["manifest"]["measurement_budget"], lean=lean)
+                        expected = unseal(old_path / "measurement/result.json")
+                        matched &= (measured["status"] == expected["status"] == "measured"
+                                    and _canonical_inventory(measured["inventory"]) == _canonical_inventory(expected["inventory"]))
                 else:
-                    matched &= all(new.get("failure", {}).get(k) == old.get("failure", {}).get(k) for k in ("kind", "stage"))
+                    matched &= all((new.get("failure") or {}).get(k) == (old.get("failure") or {}).get(k) for k in ("kind", "stage"))
                 cases.append({**row, "attempt": event["attempt"], "original_status": old["status"],
                               "status": new["status"], "matched": bool(matched)})
                 print(key, tid, event["attempt"], new["status"], bool(matched), flush=True)

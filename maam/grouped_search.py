@@ -12,7 +12,7 @@ from textwrap import indent
 from uuid import uuid4
 
 from .corpus import CorpusError
-from .migration import (canonical, load_session, load_suite, save_new, seal,
+from .migration import (canonical, load_session, load_suite, proof_source, save_new, seal,
                         session_lock, session_report, start_session, submit_attempt,
                         task_request, unseal)
 from .precompression import compare_study
@@ -134,7 +134,33 @@ def _load(root):
     record = unseal(root / "group.json")
     if record["tools"] != _tools():
         raise CorpusError("group controller or evaluator changed; start a new group")
+    events, previous = [], None
+    try:
+        raw_lines = (root / "journal.jsonl").read_bytes().splitlines()
+    except OSError as exc:
+        raise CorpusError(f"group journal unreadable: {exc}") from exc
+    for line in raw_lines:
+        try:
+            event = json.loads(line)
+        except ValueError as exc:
+            raise CorpusError(f"invalid group journal entry: {exc}") from exc
+        if not isinstance(event, dict) or not isinstance(event.get("files"), dict):
+            raise CorpusError("invalid group journal entry")
+        signature = event.pop("seal_sha256", None)
+        if signature != digest(canonical(event)) or event.get("previous") != previous:
+            raise CorpusError("group journal fingerprint mismatch")
+        for path, expected in event["files"].items():
+            try:
+                actual = digest(inside(root, path, "journal evidence").read_bytes())
+            except OSError as exc:
+                raise CorpusError(f"missing group journal evidence: {path}") from exc
+            if actual != expected:
+                raise CorpusError("group decision or request evidence changed")
+        previous = signature
+        events.append(event)
+    frozen = any(e["kind"] == "frozen" for e in events)
     identities = []
+    summaries = {}
     for phase in SESSIONS:
         _, session, _ = load_session(root / phase)
         condition = "treatment" if phase in {"candidate_check", "treatment"} else "baseline"
@@ -144,23 +170,76 @@ def _load(root):
             raise CorpusError("phase condition, solver or suite differs from the frozen group")
         identities.append((session["fingerprints"], session["solver"]))
         summary = session_report(root / phase)
-        if phase in {"historical", "candidate_check"} and summary["tasks"][0]["selected"] is None:
-            raise CorpusError("historical proof and complete candidate preflights must be verified")
+        summaries[phase] = summary
+        if phase in {"historical", "candidate_check"}:
+            if summary["tasks"][0]["selected"] is None or len(summary["tasks"][0]["attempts"]) != 1:
+                raise CorpusError("historical proof and complete candidate preflights must be verified")
     if any(i != identities[0] for i in identities[1:]):
         raise CorpusError("group phases differ in source identity, solver or budget")
     if load_suite(root / "snapshot/suite.json")["fingerprints"] != identities[0][0]:
         raise CorpusError("group snapshot differs from its phase snapshots")
-    events, previous = [], None
-    for line in (root / "journal.jsonl").read_bytes().splitlines():
-        event = json.loads(line)
-        signature = event.pop("seal_sha256", None)
-        if signature != digest(canonical(event)) or event["previous"] != previous:
-            raise CorpusError("group journal fingerprint mismatch")
-        for path, expected in event["files"].items():
-            if digest(inside(root, path, "journal evidence").read_bytes()) != expected:
-                raise CorpusError("group decision or request evidence changed")
-        previous = signature
-        events.append(event)
+    for phase in PHASES:
+        inner_attempts = summaries[phase]["tasks"][0]["attempts"]
+        if not frozen and phase in {"control", "treatment"} and inner_attempts:
+            raise CorpusError("comparison arm attempts preceded preparation freeze")
+        requests_by_slot = {r["slot"]: r for r in _requests(root, events, phase)}
+        outcomes_by_slot = {o["slot"]: o for o in _outcomes(root, events, phase)}
+        expected_candidates = []
+        for event in events:
+            if event["kind"] == "submitted" and event["phase"] == phase:
+                resp = unseal(root / next(iter(event["files"])))
+                if resp.get("action") == "candidate":
+                    req = requests_by_slot.get(event["slot"])
+                    if req is None:
+                        raise CorpusError("submitted group response has no issued request")
+                    proof = assemble(record["targets"], resp["helpers"], resp["proofs"])
+                    inner_sub = {"task_id": "group", "request_sha256": req["inner_request"]["request_sha256"],
+                                 "proof": proof, "bridge": resp["bridge"]}
+                    outcome = outcomes_by_slot.get(event["slot"])
+                    expected_candidates.append((event["slot"],
+                        outcome.get("artifact") if outcome is not None else None,
+                        digest(canonical(inner_sub)),
+                        digest(proof_source(req["inner_request"], proof).encode())))
+        if len(inner_attempts) > len(expected_candidates):
+            raise CorpusError("inner attempt has no outer grouped submission")
+        inner_records = []
+        artifact_to_idx = {}
+        for idx, attempt in enumerate(inner_attempts):
+            pending = unseal(root / phase / "reservations" / f"group-{attempt['attempt']:03d}.json")
+            art = f"{phase}/{attempt['artifact']}"
+            inner_records.append((art, pending["submission_sha256"], pending["proof_sha256"]))
+            artifact_to_idx[art] = idx
+        # Anchor completed slots with explicit artifacts first so an earlier interrupted slot
+        # that failed before inner reservation cannot greedily steal a later slot's attempt.
+        anchors = []
+        last_inner = -1
+        for cand_idx, (slot, expected_art, sub_sha, proof_sha) in enumerate(expected_candidates):
+            if expected_art is None:
+                continue
+            inner_idx = artifact_to_idx.get(expected_art)
+            if inner_idx is None or inner_idx <= last_inner:
+                raise CorpusError("grouped outcome artifact does not match its inner attempt")
+            if inner_records[inner_idx][1:] != (sub_sha, proof_sha):
+                raise CorpusError("inner attempt differs from its outer grouped submission")
+            anchors.append((cand_idx, inner_idx))
+            last_inner = inner_idx
+        matched_slots = {expected_candidates[ci][0] for ci, _ in anchors}
+        for outcome in outcomes_by_slot.values():
+            if outcome.get("artifact") is not None and outcome["slot"] not in matched_slots:
+                raise CorpusError("grouped outcome artifact does not match its inner attempt")
+        bounds = [(-1, -1), *anchors, (len(expected_candidates), len(inner_records))]
+        for (c_lo, i_lo), (c_hi, i_hi) in zip(bounds, bounds[1:]):
+            cursor = c_lo + 1
+            for i_idx in range(i_lo + 1, i_hi):
+                pair = inner_records[i_idx][1:]
+                found = None
+                for c_idx in range(cursor, c_hi):
+                    if expected_candidates[c_idx][2:] == pair:
+                        found = c_idx
+                        break
+                if found is None:
+                    raise CorpusError("inner attempt differs from its outer grouped submission")
+                cursor = found + 1
     return root, record, events
 
 
@@ -233,6 +312,8 @@ def request(root, phase):
 
 def submit(root, phase, response, *, lean="lean"):
     root, record, _ = _load(root)
+    if phase not in PHASES:
+        raise CorpusError("invalid grouped search phase")
     if not isinstance(response, dict) or response.get("action") not in {"candidate", "retain"}:
         raise CorpusError("expected a candidate or retain response")
     fields = ({"action", "request_sha256", "helpers", "proofs", "bridge"}
@@ -251,6 +332,8 @@ def submit(root, phase, response, *, lean="lean"):
         if len(issued) != len(outcomes) + 1:
             raise CorpusError("issue a fresh grouped request before submitting")
         current = issued[-1]
+        if any(e["kind"] == "submitted" and e["phase"] == phase and e["slot"] == current["slot"] for e in events):
+            raise CorpusError("interrupted submitted slot; inspect evidence before continuing")
         if current["request_sha256"] != response["request_sha256"]:
             raise CorpusError("group response belongs to a different request or phase")
         limit = current["inner_request"]["budget"]["max_proof_bytes"]

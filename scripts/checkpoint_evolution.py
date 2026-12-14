@@ -18,7 +18,12 @@ def checkpoint(root, directory, label):
         raise CorpusError("checkpoint storage must be outside the controller root")
     run_record(root)
     directory.mkdir(parents=True, exist_ok=True)
-    index = len(list(directory.glob("checkpoint-*.json"))) + 1
+    existing = []
+    for existing_path in directory.glob("checkpoint-*.json"):
+        suffix = existing_path.stem.removeprefix("checkpoint-")
+        if suffix.isascii() and suffix.isdigit():
+            existing.append(int(suffix))
+    index = max(existing, default=0) + 1
     path = directory / f"checkpoint-{index:04d}.json"
     save_new(path, seal({"schema_version": 1, "created_at": now(), "label": label,
                         "controller": bundle(root)}))

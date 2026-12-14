@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -109,9 +110,11 @@ def check(output, *, lean=ROOT / "scripts/lean_sandbox.py"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--lean", type=Path, default=ROOT / "scripts/lean_sandbox.py")
+    parser.add_argument("--lean", default=str(ROOT / "scripts/lean_sandbox.py"))
     args = parser.parse_args()
-    result = check(args.output, lean=args.lean.resolve())
+    found = shutil.which(args.lean)
+    lean_path = Path(found) if found else Path(args.lean).resolve()
+    result = check(args.output, lean=lean_path)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["status"] == "passed" else 1
 

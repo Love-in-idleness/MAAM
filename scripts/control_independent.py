@@ -26,6 +26,7 @@ def main():
     parser.add_argument("--workers", type=Path)
     parser.add_argument("--freeze-commit")
     args = parser.parse_args()
+    args.run = args.run.resolve()
     if args.action == "prepare":
         if args.workers is None or args.freeze_commit is None:
             parser.error("prepare requires --workers and --freeze-commit")

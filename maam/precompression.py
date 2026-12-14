@@ -54,7 +54,10 @@ def load_study(path):
     for module, descriptor in descriptors.items():
         if not isinstance(descriptor, dict) or set(descriptor) != {"path", "sha256"}:
             raise CorpusError("source requires relative path and sha256")
-        source = inside(path.parent, descriptor["path"], module).read_bytes()
+        try:
+            source = inside(path.parent, descriptor["path"], module).read_bytes()
+        except OSError as exc:
+            raise CorpusError(f"cannot read source {module}: {exc}") from exc
         if descriptor["sha256"] != digest(source):
             raise CorpusError(f"source fingerprint mismatch: {module}")
         try:

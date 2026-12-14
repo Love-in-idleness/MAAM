@@ -9,11 +9,17 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from maam import Calculator, Corpus, ProofSystem
-from reproduce import toy_corpus
+from scripts.reproduce import toy_corpus
+
+
+def require(condition, message="verification failed"):
+    if not condition:
+        raise AssertionError(message)
 
 
 def compare(actual, expected, path="report"):
-    if type(actual) is float and type(expected) in (float, int):
+    if (type(actual) in (float, int) and type(expected) in (float, int)
+            and (type(actual) is float or type(expected) is float)):
         if not math.isclose(actual, expected, rel_tol=1e-10, abs_tol=1e-13):
             raise AssertionError(f"{path}: {actual} != {expected}")
     elif isinstance(actual, dict) and isinstance(expected, dict):
@@ -53,7 +59,7 @@ def main():
     print("5 committed reports reproduced; float tolerance rtol=1e-10, atol=1e-13.")
     reference = ROOT / "results/theory-package-reference.json"
     if reference.exists():
-        from check_theory_package import check_reference
+        from scripts.check_theory_package import check_reference
         from maam.theory import compare_audits, load_experiment
         experiment = ROOT / "experiments/hom_kernel/experiment.json"
         frozen = load_experiment(experiment)
@@ -63,25 +69,30 @@ def main():
         compare(report["comparison"], compare_audits(frozen["manifest"], report["audits"]), "theory.accounting")
         negative = json.loads((ROOT / "results/theory-package-negative.json").read_text())
         compare(negative["reference_fingerprints"], frozen["fingerprints"], "theory.negative_fingerprints")
-        assert negative["status"] == "passed" and len(negative["cases"]) == 6
-        assert all(case["matched"] and case["status"] == "rejected" for case in negative["cases"].values())
+        require(negative["status"] == "passed" and len(negative["cases"]) == 6, "negative report count/status mismatch")
+        require(all(case["matched"] and case["status"] == "rejected" for case in negative["cases"].values()),
+                "negative cases must all be rejected and matched")
         receipt = json.loads((ROOT / "results/theory-package-validation.json").read_text())
-        assert receipt["status"] == "verified" and receipt["workflow_conclusion"] == "success"
-        assert receipt["implementation_commit"] == report["provenance"]["code_commit"]
-        assert str(receipt["workflow_run_id"]) == report["provenance"]["workflow_run_id"]
-        assert receipt["negative_cases"] == len(negative["cases"])
+        require(receipt["status"] == "verified" and receipt["workflow_conclusion"] == "success",
+                "validation receipt status mismatch")
+        require(receipt["implementation_commit"] == report["provenance"]["code_commit"],
+                "validation receipt commit mismatch")
+        require(str(receipt["workflow_run_id"]) == report["provenance"]["workflow_run_id"],
+                "validation receipt workflow_run_id mismatch")
+        require(receipt["negative_cases"] == len(negative["cases"]),
+                "validation receipt negative_cases mismatch")
         print("Archived theory-package fingerprints and accounting replayed; fresh Lean verification is a separate workflow.")
     if (ROOT / "results/migration/validation.json").exists():
-        from verify_migration_results import verify
+        from scripts.verify_migration_results import verify
         verify()
     if (ROOT / "results/ablation/receipt.json").exists():
-        from verify_ablation_results import verify
+        from scripts.verify_ablation_results import verify
         verify()
     if (ROOT / "results/independent/receipt.json").exists():
-        from verify_independent_results import verify
+        from scripts.verify_independent_results import verify
         verify()
     if (ROOT / "results/evolution/receipt.json").exists():
-        from verify_evolution_results import verify
+        from scripts.verify_evolution_results import verify
         verify()
 
 

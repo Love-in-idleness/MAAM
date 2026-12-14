@@ -29,6 +29,8 @@ def main():
         else:
             result = closure_transport.report(args.output)
         print(json.dumps(result, ensure_ascii=False, indent=2))
+        if isinstance(result, dict) and result.get("status") in {"stopped", "interrupted", "failed"}:
+            return 1
     except (CorpusError, OSError, ValueError, SandboxUnavailable) as exc:
         print("Offline closure check stopped: " + str(exc), file=sys.stderr)
         return 1

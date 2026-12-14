@@ -77,6 +77,23 @@ partial def findSimpleValue (stx : Syntax) : Option Syntax :=
   if stx.getKind.toString == "Lean.Parser.Command.declValSimple" then some stx
   else stx.getArgs.findSome? findSimpleValue
 
+partial def findDeclarationAt (selected : Nat) (stx : Syntax) : Option Syntax :=
+  if stx.getKind.toString == "Lean.Parser.Command.declaration" then
+    let pos := unique (leaves stx)
+    if !pos.isEmpty && pos[0]! <= selected && selected <= pos.back! then some stx else none
+  else
+    stx.getArgs.findSome? (findDeclarationAt selected)
+
+def hasLocalModifier (cmd : Syntax) : Bool :=
+  if h : 2 < cmd.getArgs.size then
+    let attrKind := cmd.getArgs[2]
+    attrKind.getKind == `Lean.Parser.Term.attrKind &&
+      attrKind.getArgs.any fun arg =>
+        arg.getKind == `Lean.Parser.Term.local ||
+        arg.getArgs.any (·.getKind == `Lean.Parser.Term.local)
+  else
+    false
+
 structure ParsedSource where
   map : FileMap
   commands : Array Syntax
@@ -101,9 +118,11 @@ def parseSource (env : Environment) (path source : String) : IO ParsedSource := 
       Lean.Elab.Frontend.setParserState next
       Lean.Elab.Frontend.setMessages {}
       commands := commands.push cmd
+      let kind := cmd.getKind.toString
+      let localSyntax := (kind.endsWith ".notation" || kind.endsWith ".mixfix" || kind.endsWith ".syntax") && hasLocalModifier cmd
       if ["Lean.Parser.Command.namespace", "Lean.Parser.Command.section",
-          "Lean.Parser.Command.end", "Lean.Parser.Command.open",
-          "Lean.Parser.Command.set_option"].contains cmd.getKind.toString then
+          "Lean.Parser.Command.noncomputableSection", "Lean.Parser.Command.end",
+          "Lean.Parser.Command.open", "Lean.Parser.Command.set_option"].contains kind || localSyntax then
         Lean.Elab.Frontend.elabCommandAtFrontend cmd
         if (← Lean.Elab.Frontend.getCommandState).messages.hasErrors then
           throw <| IO.userError "source context replay failed"
@@ -125,19 +144,28 @@ def sourceSplit (env : Environment) (name : Name) (source : ParsedSource) : IO J
     let positions := unique (leaves cmd)
     if positions.isEmpty then continue
     if positions[0]! <= selected && selected <= positions.back! then
-      let some value := findSimpleValue cmd
+      let targetStx ←
+        match findDeclarationAt selected cmd with
+        | some decl => pure decl
+        | none =>
+          if cmd.getKind.toString == "Lean.Parser.Command.mutual" then
+            throw <| IO.userError s!"mutual declaration not found: {name}"
+          else
+            pure cmd
+      let targetPositions := unique (leaves targetStx)
+      let some value := findSimpleValue targetStx
         | throw <| IO.userError s!"source split supports only := declarations: {name}"
       let some delimiter := value[0].getPos?
         | throw <| IO.userError s!"missing := position: {name}"
-      let signature := positions.filter (· < delimiter.byteIdx)
-      let body := positions.filter (· > delimiter.byteIdx)
-      if signature.size + body.size + 1 != positions.size then
+      let signature := targetPositions.filter (· < delimiter.byteIdx)
+      let body := targetPositions.filter (· > delimiter.byteIdx)
+      if signature.size + body.size + 1 != targetPositions.size then
         throw <| IO.userError s!"source token partition failed: {name}"
       return Json.mkObj [
         ("status", toJson "parsed_simple_declaration"),
         ("signature_tokens", toJson signature.size),
         ("body_tokens", toJson body.size),
-        ("declaration_tokens", toJson positions.size),
+        ("declaration_tokens", toJson targetPositions.size),
         ("separator_tokens", toJson (1 : Nat))]
   throw <| IO.userError s!"source command not found: {name}"
 

@@ -128,6 +128,8 @@ class Calculator:
                 "metadata": self.metadata(), "assessment": row}
 
     def query(self, statement: str) -> dict:
+        if not isinstance(statement, str) or not statement:
+            raise CorpusError("statement must be a nonempty string")
         matches = [n for n, node in self.corpus.nodes.items() if node.statement == statement]
         if len(matches) == 1:
             return self.evaluate(matches[0])

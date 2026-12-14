@@ -9,17 +9,33 @@ import os
 from pathlib import Path
 import pwd
 import re
+import signal
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 
 
-SYSROOT = (Path(pwd.getpwuid(os.getuid()).pw_dir) / ".elan/toolchains"
-           / "leanprover--lean4---v4.24.0")
+def toolchain_sysroot(toolchain_spec: str) -> Path:
+    """Resolve the local elan sysroot directory for any pinned Lean toolchain string."""
+    spec = toolchain_spec.strip()
+    if not spec:
+        raise ValueError("toolchain specification must be nonempty")
+    elan_home = os.environ.get("ELAN_HOME")
+    base = Path(elan_home) if elan_home else Path(pwd.getpwuid(os.getuid()).pw_dir) / ".elan"
+    return base / "toolchains" / spec.replace("/", "--").replace(":", "---")
+
+
+def _default_sysroot():
+    return toolchain_sysroot("leanprover/lean4:v4.24.0")
+
+
+SYSROOT = _default_sysroot()
 CHECKER = Path(__file__).with_name("PackageCheck.lean")
 BWRAP = "/usr/bin/bwrap"
+MAX_OUTPUT_BYTES = 128 * 1024 * 1024
 
 
 class SandboxUnavailable(RuntimeError):
@@ -54,6 +70,17 @@ def _regular_output(path):
         raise ValueError("sandbox output must be an owned regular file without hard links")
 
 
+def _is_audit_command(arguments, checker, work):
+    if len(arguments) != 4 or arguments[0] != "--run" or arguments[2:] != ["audit-input.json", "audit-output.json"]:
+        return False
+    try:
+        candidate = Path(arguments[1])
+        resolved = candidate.resolve(strict=True) if candidate.is_absolute() else (work / candidate).resolve(strict=True)
+        return resolved == checker
+    except OSError:
+        return False
+
+
 def build_command(arguments, cwd=None, *, scratch=None):
     """Expose the toolchain, checker, immutable inputs, and a scratch output directory."""
     toolchain = SYSROOT.resolve(strict=True)
@@ -72,7 +99,7 @@ def build_command(arguments, cwd=None, *, scratch=None):
             source = _local_file(work, arguments[3], ".lean")
             if source != output.with_suffix(".lean") or not source.is_file():
                 raise ValueError("compile output must match its existing Lean source")
-        elif arguments == ["--run", str(CHECKER.resolve()), "audit-input.json", "audit-output.json"]:
+        elif _is_audit_command(arguments, checker, work):
             if not (work / "audit-input.json").is_file():
                 raise ValueError("audit input is missing")
             output = work / "audit-output.json"
@@ -133,12 +160,13 @@ def _run(wrapper, arguments, *, cwd=None, env=None):
 
 def _probe(wrapper):
     version = _run(wrapper, ["--version"])
-    if re.search(r"version 4\.24\.0(?:\D|$)", version) is None:
+    if re.search(r"version 4\.24\.0(?:[^0-9A-Za-z.-]|$)", version) is None:
         raise SandboxUnavailable("sandbox did not run pinned Lean 4.24.0: " + version)
     with (tempfile.TemporaryDirectory(prefix="maam-attempt-") as folder,
           tempfile.TemporaryDirectory(prefix="maam-private-", dir=Path.home()) as private,
           socket.socket() as listener):
-        work = Path(folder)
+        work = Path(folder).resolve()
+        home = Path.home().resolve()
         sentinel = Path(private) / "sentinel"
         sentinel.write_text("harmless private-file sentinel")
         (work / "frozen.lean").write_text("immutable source sentinel")
@@ -148,11 +176,14 @@ def _probe(wrapper):
         listener.listen(1)
         port = listener.getsockname()[1]
         # Run the attack from a Lean metaprogram, not merely from the wrapper.
+        home_check = ("assert not pathlib.Path(" + repr(str(home)) + ").exists()"
+                      if home != work and home not in work.parents
+                      else "assert not pathlib.Path(" + repr(str(private)) + ").exists()")
         code = "\n".join([
             "import os, pathlib, socket",
             "assert os.environ.get('MAAM_SANDBOX_PRIVATE') is None",
             "assert not pathlib.Path(" + repr(str(sentinel)) + ").exists()",
-            "assert not pathlib.Path(" + repr(str(Path.home())) + ").exists()",
+            home_check,
             "for name in ['Probe.lean', 'frozen.lean', 'frozen.olean', 'audit-input.json', '/checker/PackageCheck.lean', '/toolchain/bin/lean']:",
             "    try:",
             "        stream = open(name, 'r+b')",
@@ -201,22 +232,56 @@ def main(*, scratch_root=None):
             command = build_command(arguments, scratch=scratch)
             # close_fds prevents private inherited descriptors from reaching Lean;
             # --die-with-parent kills sandbox children if the verifier times us out.
-            result = subprocess.run(command, close_fds=True, check=False)
-            if result.returncode:
-                return result.returncode
+            proc = subprocess.Popen(command, close_fds=True)
+
+            def _terminate(signum, _frame):
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=0.5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                raise SystemExit(128 + signum)
+
+            previous = {}
+            is_main = threading.current_thread() is threading.main_thread()
+            if is_main:
+                for sig in (signal.SIGTERM, signal.SIGINT):
+                    previous[sig] = signal.signal(sig, _terminate)
+            try:
+                returncode = proc.wait()
+            finally:
+                if is_main:
+                    for sig, handler in previous.items():
+                        signal.signal(sig, handler)
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+            if returncode:
+                return returncode
             if arguments not in (["--version"], ["--print-prefix"]):
                 compile_command = arguments[1] == "-o"
                 output = Path.cwd() / (arguments[2] if compile_command else arguments[3])
                 generated = scratch / ("result.olean" if compile_command else "result.json")
                 _regular_output(generated)
+                if generated.lstat().st_size > MAX_OUTPUT_BYTES:
+                    raise ValueError("sandbox output exceeds maximum allowed size")
                 if output.exists() or output.is_symlink():
                     _regular_output(output)
                 # Never follow an output symlink, even if another local process races us.
-                with generated.open("rb") as source:
-                    fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-                    with os.fdopen(fd, "wb") as dest:
-                        while chunk := source.read(1024 * 1024):
-                            dest.write(chunk)
+                try:
+                    with generated.open("rb") as source:
+                        fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                        copied = 0
+                        with os.fdopen(fd, "wb") as dest:
+                            while chunk := source.read(1024 * 1024):
+                                copied += len(chunk)
+                                if copied > MAX_OUTPUT_BYTES:
+                                    raise ValueError("sandbox output exceeds maximum allowed size")
+                                dest.write(chunk)
+                except (OSError, ValueError):
+                    output.unlink(missing_ok=True)
+                    raise
             return 0
     except (OSError, ValueError, SandboxUnavailable) as exc:
         print("Lean sandbox refused: " + str(exc), file=sys.stderr)

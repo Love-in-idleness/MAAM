@@ -12,6 +12,11 @@ from maam.migration import compare_sessions, save_new, session_report
 from maam.theory import read_object
 
 
+def require(condition, message="generation smoke check failed"):
+    if not condition:
+        raise AssertionError(message)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -39,12 +44,12 @@ def main():
         return 200, "fixture-request", json.dumps(response).encode()
 
     result = run(args.output, lean=args.lean, transport=fixture)
-    assert calls == ["baseline", "baseline", "treatment"], calls
-    assert all(t["status"] == "verified" for t in result["tasks"]), result
-    assert result["usage_complete"] and not result["provider_usage_observed"]
+    require(calls == ["baseline", "baseline", "treatment"], calls)
+    require(all(t["status"] == "verified" for t in result["tasks"]), result)
+    require(result["usage_complete"] and not result["provider_usage_observed"], result)
     baseline = session_report(args.output / "baseline")["tasks"][0]
-    assert [a["status"] for a in baseline["attempts"]] == ["rejected", "verified"], baseline
-    assert "sorryAx" in baseline["attempts"][0]["failure"]["message"], baseline
+    require([a["status"] for a in baseline["attempts"]] == ["rejected", "verified"], baseline)
+    require("sorryAx" in baseline["attempts"][0]["failure"]["message"], baseline)
     comparison = compare_sessions(args.output / "baseline", args.output / "treatment")
     summary = {"status": "passed", "transport": "injected_test_transport",
                "generation_usage": "synthetic fixture values; no provider usage observed",

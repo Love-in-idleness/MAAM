@@ -6,6 +6,7 @@ and whole-run reservations bound to each repair payload; it never infers efficac
 from __future__ import annotations
 
 from decimal import Decimal
+import http.client
 import json
 from pathlib import Path
 import subprocess
@@ -25,8 +26,8 @@ CONTROLLERS = [Path(__file__), Path(__file__).with_name("transfer_protocol.py"),
                Path(deepseek.__file__),
                Path(gen.__file__), Path(__file__).with_name("live_calibration.py"),
                Path(__file__).with_name("migration.py"), Path(__file__).with_name("theory.py"),
-               Path(__file__).with_name("PackageCheck.lean"), SANDBOX,
-               REPO / "scripts/control_transfer.py"]
+               Path(__file__).with_name("PackageCheck.lean"), Path(__file__).with_name("lean_sandbox.py"),
+               SANDBOX, REPO / "scripts/control_transfer.py"]
 PHASES = ("development", "reserved")
 
 
@@ -136,6 +137,9 @@ def budget_ledger(root, loaded):
     paths = sorted((root / "budget-reservations").glob("*.json"))
     if [p.stem for p in paths] != [f"{n:04d}" for n in range(1, len(paths) + 1)]:
         raise CorpusError("whole-run reservation sequence changed")
+    extra_input_counts = sorted({p.name for p in (root / "input-counts").iterdir()} - {p.stem for p in paths})
+    if extra_input_counts and extra_input_counts != [f"{len(paths) + 1:04d}"]:
+        raise CorpusError("unexpected input-count artifact without budget reservation")
     all_rows = {}
     for phase in PHASES:
         stage, record = gen.load_run(root / "stages" / phase)
@@ -159,7 +163,10 @@ def budget_ledger(root, loaded):
         counted = unseal(folder / "count.json")
         pending = unseal(folder / "pending.json")
         raw = (folder / "response.bin").read_bytes()
-        value = json.loads(raw)
+        try:
+            value = json.loads(raw)
+        except ValueError as exc:
+            raise CorpusError(f"invalid input-count response JSON: {exc}") from exc
         if (not isinstance(value, dict)
                 or guard["count_sha256"] != digest((folder / "count.json").read_bytes())
                 or counted["raw_sha256"] != digest(raw)
@@ -338,7 +345,7 @@ def run(root, phase, *, key_file=None, transport=None, count_input=None):
                     return stop(root, "input_count_failed_or_over_limit")
                 save_new(folder / "count.json", seal({"payload_sha256": digest(canonical(payload)),
                           "input_tokens": count, "request_id": request_id, "raw_sha256": digest(raw)}))
-            except (OSError, ValueError):
+            except (OSError, ValueError, http.client.HTTPException):
                 return stop(root, "input_count_failed_or_over_limit")
             allowance = payload["max_output_tokens"]
             amount = cost_for(budget, count, allowance)

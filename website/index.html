@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MAAM — 形式化数学组织与评估工具集</title>
+  <meta name="description" content="MAAM：用于测量 Lean 4 形式化数学组织方式与理论包整包压缩成本的研究工具集（基于 ABFM 2026 与 BDF 2026）。" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23FBF9F5' stroke='%23223552' stroke-width='2'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-family='Georgia,serif' font-style='italic' font-size='32' fill='%237D3447'%3E%E2%88%91%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Noto+Serif+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, { delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }] });"></script>
+  <link rel="stylesheet" href="./styles.css" />
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem('maam-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        }
+      } catch {}
+    })();
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-sym" aria-hidden="true">∑</span>
+        <span class="brand-name">MAAM</span>
+        <span class="ver-pill">v0.1.0 · Lean 4.24.0</span>
+      </a>
+
+      <nav class="nav" aria-label="主导航">
+        <a href="#metrics">指标定义</a>
+        <a href="#evidence">实证观测</a>
+        <a href="#quickstart">快速开始</a>
+        <a href="#docs">研究文档</a>
+        <a href="#cite">引用</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <a class="back-hub" href="https://love-in-idleness.github.io/projects">Love in Idleness ↗</a>
+        <button type="button" id="theme-toggle" class="icon-btn">夜间</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Academic Hero -->
+    <section class="hero">
+      <div class="container hero-wrap">
+        <p class="eyebrow">FORMAL MATHEMATICS ORGANIZATION &amp; COMPRESSION EVALUATION</p>
+        <h1>MAAM：形式化数学组织与评估工具集</h1>
+        <p class="hero-subtitle">
+          测量 Lean 4 声明的静态压缩与依赖图指标，并在固定基础库与隔离核验环境中评估引入可复用理论包（定义、引理与桥接）前后的完整成本变化。
+        </p>
+
+        <div class="author-bar">
+          <span>作者：<strong>Idleness（千.）</strong></span>
+          <span class="sep">·</span>
+          <span>Python 3.11+（核心零外部依赖）</span>
+          <span class="sep">·</span>
+          <span>Lean 4.24.0 / Mathlib 固定快照</span>
+          <span class="sep">·</span>
+          <span>MIT License</span>
+        </div>
+
+        <div class="hero-cta">
+          <a href="https://github.com/Love-in-idleness/MAAM" target="_blank" rel="noopener noreferrer" class="btn btn-primary">
+            GitHub 源码与复现仓库 ↗
+          </a>
+          <a href="https://github.com/Love-in-idleness/MAAM/blob/main/README.zh-CN.md" target="_blank" rel="noopener noreferrer" class="btn btn-outline">
+            中文总览 README ↗
+          </a>
+          <a href="#cite" class="btn btn-ghost">BibTeX / CFF 引用</a>
+        </div>
+
+        <div class="paper-refs">
+          <span>理论基础：</span>
+          <a href="https://arxiv.org/abs/2603.20396v1" target="_blank" rel="noopener noreferrer">ABFM (arXiv:2603.20396v1)</a>
+          <span>·</span>
+          <a href="https://arxiv.org/abs/2604.06107v1" target="_blank" rel="noopener noreferrer">BDF (arXiv:2604.06107v1)</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container"><hr class="rule" /></div>
+
+    <!-- Formal Metrics -->
+    <section id="metrics" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="kicker">Operational Definitions</span>
+          <h2>核心指标与形式化定义</h2>
+          <p>
+            MAAM 评价的对象是六元组 <code>(proposition, supplied proof, corpus, primitive boundary, representation, parameters)</code>——脱离语料、原始边界与表示口径的指标不可跨语料直接比较。
+          </p>
+        </div>
+
+        <div class="metric-grid">
+          <article class="metric-card">
+            <div class="metric-head">
+              <h3>依赖图展开长度</h3>
+              <span class="ref-tag">Graph Model</span>
+            </div>
+            <div class="formula-box">
+              $$U(u) = \sum_v w(u, v)\,U(v), \qquad U(g) = 1$$
+            </div>
+            <p>对依赖图中非原始节点 $u$ 按引用重数 $w(u, v)$ 递归展开（原始边界节点 $g$ 取 $1$），分别对命题类型与证明体求和得到 $U_s$ 与 $U_b$。</p>
+          </article>
+
+          <article class="metric-card">
+            <div class="metric-head">
+              <h3>约化压缩与证明/命题比</h3>
+              <span class="ref-tag">ABFM §5</span>
+            </div>
+            <div class="formula-box">
+              $$T_0 = \frac{U_s + U_b}{W_s + W_b}, \qquad I_0 = \frac{W_b}{W_s}, \qquad I_{\mathrm{prim}} = \frac{U_b}{U_s}$$
+            </div>
+            <p>支持 <code>references</code>（引用次数）与 <code>source_tokens</code>（源码 token）两种口径；<code>simple_lemma</code> ($A \land B \to B$) 上测得 $T_0 = 1, I_0 = 4/3$。</p>
+          </article>
+
+          <article class="metric-card">
+            <div class="metric-head">
+              <h3>个性化 PageRank 影响力</h3>
+              <span class="ref-tag">ABFM §5 · α=0.85</span>
+            </div>
+            <div class="formula-box">
+              $$\pi(v) = (1-\alpha)q(v) + \alpha \sum_{W(u)>0}\pi(u)\frac{w(u,v)}{W(u)} + \alpha q(v)\sum_{W(u)=0}\pi(u)$$
+            </div>
+            <p>经对数归一化综合 $\widetilde{T}$ 与 $\widetilde{I}$ 构造跳转分布 $q(v)$，令 $I_1(v)=\pi(v)$，并输出平稳方程 $L_1$ 残差与相对百分位 <code>score</code>。</p>
+          </article>
+
+          <article class="metric-card">
+            <div class="metric-head">
+              <h3>有限推理超图证明效率</h3>
+              <span class="ref-tag">BDF §3.4.1</span>
+            </div>
+            <div class="formula-box">
+              $$m_F(P) = \min\!\left(\{l(P):P\in A\}\cup\!\left\{l(P)+\sum_{s\in r} m_F(s)\right\}\right), \quad E_F(P)=\frac{m_F(P)}{l(P)}$$
+            </div>
+            <p>在给定有限<strong>树证明</strong>空间内求精确最小代价（重复子证明重复计费），独立于 <code>score</code>，同时配套离线 <code>zlib/bzip2</code> 整包压缩计量。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Observed Experimental Evidence -->
+    <section id="evidence" class="section section-tinted">
+      <div class="container">
+        <div class="section-head">
+          <span class="kicker">Empirical Observations</span>
+          <h2>已观测实验证据与核心发现</h2>
+          <p>MAAM 强调将“理论包建库成本”纳入同一账本，以下为仓库中已完成并可复现的两组核心实测结果：</p>
+        </div>
+
+        <div class="exp-grid">
+          <article class="exp-card">
+            <div class="exp-badge">实验一 · M1 同态/核参考迁移</div>
+            <h3>局部缩短 ≠ 整包更省</h3>
+            <p class="exp-desc">
+              引入同态/核候选理论包后，目标定理的<strong>局部证明体</strong>从 <code>77</code> 显著缩至 <code>29</code> 个源码 token（<code>-62.3%</code>）；但若将候选包本身纳入非共享总成本账本，总源码反而从 <code>89</code> 增至 <code>353</code> token。
+            </p>
+
+            <div class="bar-chart" aria-label="M1 迁移成本对比">
+              <div class="bar-row">
+                <span class="bar-label">局部证明体（引入前）</span>
+                <div class="bar-track"><div class="bar-fill fill-muted" style="width: 22%"></div></div>
+                <span class="bar-val">77 tok</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-label">局部证明体（引入后）</span>
+                <div class="bar-track"><div class="bar-fill fill-accent" style="width: 8.5%"></div></div>
+                <span class="bar-val">29 tok</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-label">含包总源码（引入前）</span>
+                <div class="bar-track"><div class="bar-fill fill-muted" style="width: 25%"></div></div>
+                <span class="bar-val">89 tok</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-label">含包总源码（引入后）</span>
+                <div class="bar-track"><div class="bar-fill fill-burgundy" style="width: 100%"></div></div>
+                <span class="bar-val">353 tok</span>
+              </div>
+            </div>
+          </article>
+
+          <article class="exp-card">
+            <div class="exp-badge">实验二 · 四题群论跨模块旧证重写</div>
+            <h3>源码 Token 与联合压缩字节出现排序分歧</h3>
+            <p class="exp-desc">
+              通过 <code>maam refactor-proofs</code> 从四份归档旧证中自动提取共享引理并核验全部 15 个题组：旧证源码逐步降至 <code>1985 → 1855 → 1772 → 1651</code> token；计入完整理论包的归档证书为 <code>1574</code> token / <code>1685</code> 联合压缩字节，而继续求证旧证为 <code>1651</code> 联合压缩字节。
+            </p>
+
+            <div class="bar-chart" aria-label="群论跨模块重写对比">
+              <div class="bar-row">
+                <span class="bar-label">初始旧证源码</span>
+                <div class="bar-track"><div class="bar-fill fill-muted" style="width: 100%"></div></div>
+                <span class="bar-val">1985 tok</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-label">阶段重写（第 1 / 2 轮）</span>
+                <div class="bar-track"><div class="bar-fill fill-muted" style="width: 89%"></div></div>
+                <span class="bar-val">1855 → 1772</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-label">继续求证旧证</span>
+                <div class="bar-track"><div class="bar-fill fill-accent" style="width: 83%"></div></div>
+                <span class="bar-val">1651 tok / 1651 B</span>
+              </div>
+              <div class="bar-row">
+                <span class="bar-label">含完整理论包归档证书</span>
+                <div class="bar-track"><div class="bar-fill fill-burgundy" style="width: 79%"></div></div>
+                <span class="bar-val">1574 tok / 1685 B</span>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <!-- Honest Scope & Status -->
+        <div class="status-grid">
+          <div class="status-box">
+            <h4>已实现能力</h4>
+            <p>静态指标 CLI、Lean 4.24.0 导出与隔离核验、群同态/核迁移、DeepSeek 计量控制器、v2 显式 <code>theorem</code> 契约、包消融对照、证明预压缩、成组求证与跨模块重写。</p>
+          </div>
+          <div class="status-box">
+            <h4>未完成与研究边界</h4>
+            <p>旧工具基线充分优化、严格因果概念归因、大范围预留任务迁移、自动多轮候选搜索与学习闭环验收仍在推进；静态指标不直接等同于命题数学价值。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CLI Quickstart -->
+    <section id="quickstart" class="section">
+      <div class="container two-col">
+        <div>
+          <span class="kicker">Quickstart</span>
+          <h2>零依赖快速运行</h2>
+          <p class="sub-copy">
+            核心计算引擎仅依赖 Python 3.11+ 标准库，克隆仓库即可直接计算示例语料指标；完整理论包核验与复现实验配合 Lean 4.24.0 与固定 Mathlib 快照运行。
+          </p>
+
+          <div class="code-box">
+            <button type="button" class="copy-btn" data-copy-target="maam-cli">复制命令</button>
+            <pre><code id="maam-cli"># 1. 测量 A ∧ B → B 的压缩指标 (T0 = 1, I0 = 4/3)
+python -m maam score --corpus examples/paper_simple_lemma.json --name simple_lemma --format text
+
+# 2. 对示例语料执行 PageRank 排序
+python -m maam rank --corpus examples/toy_corpus.json --format text
+
+# 3. 证明预压缩、成组求证与跨模块旧证重写入口
+python -m maam precompression --help
+python -m maam refactor-proofs --help</code></pre>
+          </div>
+        </div>
+
+        <div id="docs">
+          <span class="kicker">Research Documentation</span>
+          <h2>专题技术文档索引</h2>
+          <ul class="doc-list">
+            <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/REUSE_COMPRESSION_OBJECTIVE.zh-CN.md" target="_blank" rel="noopener noreferrer">工具复用与整包压缩目标 ↗</a><span>主问题、成本口径、选证规则与停止条件</span></li>
+            <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/METRICS.zh-CN.md" target="_blank" rel="noopener noreferrer">指标与操作定义 ↗</a><span>T0、I0、PageRank I1、E_F 与解释边界</span></li>
+            <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/THEORY_PACKAGES.zh-CN.md" target="_blank" rel="noopener noreferrer">理论包评估指南 ↗</a><span>隔离 Lean 核验与整包成本账本</span></li>
+            <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/PROOF_PRECOMPRESSION.md" target="_blank" rel="noopener noreferrer">证明预压缩与整包分账 ↗</a><span>共享模块单次计费与建库复用对比</span></li>
+            <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/GROUPED_PROOF_SEARCH.md" target="_blank" rel="noopener noreferrer">成组求证控制器 ↗</a><span>共同预压缩、冻结、对照与候选阶段</span></li>
+            <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/PROOF_REFACTORING.md" target="_blank" rel="noopener noreferrer">群论跨模块重写实验 ↗</a><span>四份归档旧证共享引理提取与 15 题组计量</span></li>
+            <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/REPRODUCTION.zh-CN.md" target="_blank" rel="noopener noreferrer">固定 Mathlib 快照复现指南 ↗</a><span>固定提交哈希与单子覆盖实验摘要</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Citation -->
+    <section id="cite" class="section section-tinted">
+      <div class="container cite-wrap">
+        <div class="section-head">
+          <span class="kicker">Citation</span>
+          <h2>学术引用</h2>
+          <p>若你在形式化数学研究或实验中使用了 MAAM，请同时引用两篇理论来源论文与本实现仓库：</p>
+        </div>
+
+        <div class="cite-tabs" role="tablist" aria-label="引用格式">
+          <button type="button" class="c-tab active" role="tab" aria-selected="true" data-cite="bibtex">BibTeX</button>
+          <button type="button" class="c-tab" role="tab" aria-selected="false" data-cite="cff">CITATION.cff</button>
+        </div>
+
+        <div class="code-box">
+          <button type="button" class="copy-btn" data-copy-target="cite-code">复制引用</button>
+          <pre><code id="cite-code">@software{idleness2026maam,
+  author  = {Idleness},
+  title   = {{MAAM}: Mathematical-interest metrics calculator},
+  version = {0.1.0},
+  year    = {2026},
+  url     = {https://github.com/Love-in-idleness/MAAM},
+  license = {MIT}
+}
+
+@misc{aksenov2026compression,
+  title         = {Compression is all you need: Modeling Mathematics},
+  author        = {Vitaly Aksenov and Eve Bodnia and Michael H. Freedman and Michael Mulligan},
+  year          = {2026},
+  eprint        = {2603.20396},
+  archivePrefix = {arXiv}
+}
+
+@misc{barkeshli2026ai,
+  title         = {Artificial Intelligence and the Structure of Mathematics},
+  author        = {Maissam Barkeshli and Michael R. Douglas and Michael H. Freedman},
+  year          = {2026},
+  eprint        = {2604.06107},
+  archivePrefix = {arXiv}
+}</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div><strong>MAAM</strong> · 形式化数学组织与评估工具集 · MIT License</div>
+      <div class="footer-links">
+        <a href="https://github.com/Love-in-idleness/MAAM" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/RESEARCH_PLAN.zh-CN.md" target="_blank" rel="noopener noreferrer">研究计划</a>
+        <a href="https://love-in-idleness.github.io/projects">返回 Love in Idleness 作品矩阵</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./main.js"></script>
+</body>
+</html>

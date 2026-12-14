@@ -14,90 +14,95 @@ def read(path):
     return json.loads(path.read_text())
 
 
+def require(condition, message="migration verification failed"):
+    if not condition:
+        raise AssertionError(message)
+
+
 def check_pair(comparison,left,right,tasks,package_tokens):
-    assert comparison["held_out_evaluation"] is False and comparison["training_eligible"] is False
-    assert comparison["generation_budget_verified"] is False
-    assert left["condition"]=="baseline" and right["condition"]=="treatment"
-    assert left["fingerprints"]==right["fingerprints"]==comparison["fingerprints"]
-    assert left["budget"]==right["budget"]==comparison["budget"]
-    assert left["solver"]==right["solver"]==comparison["solver"]
+    require(comparison["held_out_evaluation"] is False and comparison["training_eligible"] is False, "scope flags changed")
+    require(comparison["generation_budget_verified"] is False, "generation_budget_verified changed")
+    require(left["condition"]=="baseline" and right["condition"]=="treatment", "condition order mismatch")
+    require(left["fingerprints"]==right["fingerprints"]==comparison["fingerprints"], "pair fingerprints mismatch")
+    require(left["budget"]==right["budget"]==comparison["budget"], "pair budget mismatch")
+    require(left["solver"]==right["solver"]==comparison["solver"], "pair solver mismatch")
     task_ids=[t["id"] for t in tasks]
     sets=[]
     for report in (left,right):
-        assert [t["id"] for t in report["tasks"]]==task_ids
+        require([t["id"] for t in report["tasks"]]==task_ids, "task order mismatch")
         solved=set()
         for task,row in zip(tasks,report["tasks"]):
-            assert all(row[k]==task[k] for k in ("id","split","goal","module","family"))
-            assert len(row["attempts"])<=report["budget"]["max_attempts_per_task"]
+            require(all(row[k]==task[k] for k in ("id","split","goal","module","family")), "task metadata mismatch")
+            require(len(row["attempts"])<=report["budget"]["max_attempts_per_task"], "attempt cap exceeded")
             chosen=row["selected"]
             if chosen is None:
-                assert row["status"]=="not_observed_solved"
+                require(row["status"]=="not_observed_solved", "unsolved status mismatch")
                 continue
-            assert row["status"]=="verified"
+            require(row["status"]=="verified", "verified status mismatch")
             target=chosen["target"]
-            assert target["name"]=="Submission.solve" and target["expected"]==task["goal"]
-            assert target["goal_preserved"] is True
+            require(target["name"]=="Submission.solve" and target["expected"]==task["goal"], "target mismatch")
+            require(target["goal_preserved"] is True, "goal_preserved mismatch")
             src=target["source"]
-            assert src["declaration_tokens"]==src["signature_tokens"]+src["body_tokens"]+1
-            assert chosen["proof_source_tokens"]>=src["declaration_tokens"]
-            assert chosen["package_source_tokens"]==(0 if report["condition"]=="baseline" else package_tokens)
+            require(src["declaration_tokens"]==src["signature_tokens"]+src["body_tokens"]+1, "source partition mismatch")
+            require(chosen["proof_source_tokens"]>=src["declaration_tokens"], "proof_source_tokens mismatch")
+            require(chosen["package_source_tokens"]==(0 if report["condition"]=="baseline" else package_tokens), "package_source_tokens mismatch")
             solved.add(task["id"])
         sets.append(solved)
-    assert comparison["coverage"]["baseline"]==sorted(sets[0])
-    assert comparison["coverage"]["treatment"]==sorted(sets[1])
+    require(comparison["coverage"]["baseline"]==sorted(sets[0]), "baseline coverage mismatch")
+    require(comparison["coverage"]["treatment"]==sorted(sets[1]), "treatment coverage mismatch")
     common=sets[0]&sets[1]
     ledger=comparison["common_task_source_ledger"]
-    assert ledger["task_ids"]==sorted(common)
+    require(ledger["task_ids"]==sorted(common), "common task_ids mismatch")
     costs=[sum(t["selected"]["proof_source_tokens"] for t in r["tasks"] if t["id"] in common)
            for r in (left,right)]
-    assert ledger["baseline_tokens"]==(costs[0] if common else None)
-    assert ledger["treatment_including_package_tokens"]==(costs[1]+package_tokens if common else None)
-    assert ledger["package_tokens_charged_once"]==(package_tokens if common else None)
-    assert ledger["net_tokens_saved"]==(costs[0]-costs[1]-package_tokens if common else None)
+    require(ledger["baseline_tokens"]==(costs[0] if common else None), "baseline_tokens mismatch")
+    require(ledger["treatment_including_package_tokens"]==(costs[1]+package_tokens if common else None), "treatment_including_package_tokens mismatch")
+    require(ledger["package_tokens_charged_once"]==(package_tokens if common else None), "package_tokens_charged_once mismatch")
+    require(ledger["net_tokens_saved"]==(costs[0]-costs[1]-package_tokens if common else None), "net_tokens_saved mismatch")
     for row,a,b in zip(comparison["tasks"],left["tasks"],right["tasks"]):
-        assert row["id"]==a["id"]==b["id"]
+        require(row["id"]==a["id"]==b["id"], "task row id mismatch")
         before,after=a["selected"],b["selected"]
-        assert row["local_body_tokens_saved"]==(before["target"]["source"]["body_tokens"]-after["target"]["source"]["body_tokens"] if before and after else None)
-        assert row["local_expr_nodes_saved"]==(before["target"]["proof_expr_nodes"]-after["target"]["proof_expr_nodes"] if before and after else None)
+        require(row["local_body_tokens_saved"]==(before["target"]["source"]["body_tokens"]-after["target"]["source"]["body_tokens"] if before and after else None), "local_body_tokens_saved mismatch")
+        require(row["local_expr_nodes_saved"]==(before["target"]["proof_expr_nodes"]-after["target"]["proof_expr_nodes"] if before and after else None), "local_expr_nodes_saved mismatch")
 
 
 def verify():
     folder=ROOT/"results/migration"
     receipt=read(folder/"validation.json")
-    assert receipt["status"]=="verified" and receipt["workflow_conclusion"]=="success"
+    require(receipt["status"]=="verified" and receipt["workflow_conclusion"]=="success", "receipt status mismatch")
     for filename,expected in receipt["reports_sha256"].items():
-        assert digest((folder/filename).read_bytes())==expected,filename
+        require(digest((folder/filename).read_bytes())==expected, filename)
     frozen=load_suite(ROOT/"experiments/hom_kernel_migration/suite.json")
     comparison=read(folder/"comparison.json")
-    assert comparison["fingerprints"]==frozen["fingerprints"]
+    require(comparison["fingerprints"]==frozen["fingerprints"], "comparison fingerprints mismatch")
     provenance=comparison["reference_provenance"]
-    assert provenance["reference_proofs_sha256"]==digest((ROOT/"experiments/hom_kernel_migration/reference_proofs.json").read_bytes())
-    assert provenance["runner_sha256"]==digest((ROOT/"scripts/check_migration.py").read_bytes())
+    require(provenance["reference_proofs_sha256"]==digest((ROOT/"experiments/hom_kernel_migration/reference_proofs.json").read_bytes()), "reference_proofs_sha256 mismatch")
+    require(provenance["runner_sha256"]==digest((ROOT/"scripts/check_migration.py").read_bytes()), "runner_sha256 mismatch")
     for condition in ("baseline","treatment"):
         p=comparison["provenance"][condition]
-        assert p["code_commit"]==receipt["implementation_commit"]
-        assert p["workflow_run_id"]==str(receipt["workflow_run_id"])
+        require(p["code_commit"]==receipt["implementation_commit"], "code_commit mismatch")
+        require(p["workflow_run_id"]==str(receipt["workflow_run_id"]), "workflow_run_id mismatch")
     # The unchanged M1 checker measured this exact byte-identical candidate.
     m1=read(ROOT/"results/theory-package-reference.json")
-    assert m1["fingerprints"]["checker_sha256"]==frozen["fingerprints"]["checker_sha256"]
-    assert m1["fingerprints"]["source_sha256"]["Candidate"]==frozen["fingerprints"]["source_sha256"]["Candidate"]
+    require(m1["fingerprints"]["checker_sha256"]==frozen["fingerprints"]["checker_sha256"], "M1 checker_sha256 mismatch")
+    require(m1["fingerprints"]["source_sha256"]["Candidate"]==frozen["fingerprints"]["source_sha256"]["Candidate"], "Candidate source_sha256 mismatch")
     package_tokens=sum(s["source_tokens"] for s in m1["audits"]["treatment"]["sources"] if s["module"]=="Candidate")
     check_pair(comparison,read(folder/"baseline-summary.json"),read(folder/"treatment-summary.json"),frozen["manifest"]["tasks"],package_tokens)
-    assert len(comparison["coverage"]["baseline"])==len(comparison["coverage"]["treatment"])==20
-    assert comparison["solver"]["mode"]=="supplied_reference"
+    require(len(comparison["coverage"]["baseline"])==len(comparison["coverage"]["treatment"])==20, "coverage count mismatch")
+    require(comparison["solver"]["mode"]=="supplied_reference", "solver mode mismatch")
     forward=read(folder/"forward-comparison.json")
     check_pair(forward,read(folder/"forward-baseline-summary.json"),read(folder/"forward-treatment-summary.json"),frozen["manifest"]["tasks"],package_tokens)
-    assert forward["worker_artifacts_sha256"]==digest((ROOT/"experiments/hom_kernel_migration/skill_forward.json").read_bytes())
-    assert forward["solver"]["mode"]=="interactive_agent"
-    assert forward["coverage"]["baseline"]==forward["coverage"]["treatment"]==["d02"]
+    require(forward["worker_artifacts_sha256"]==digest((ROOT/"experiments/hom_kernel_migration/skill_forward.json").read_bytes()), "worker_artifacts_sha256 mismatch")
+    require(forward["solver"]["mode"]=="interactive_agent", "forward solver mode mismatch")
+    require(forward["coverage"]["baseline"]==forward["coverage"]["treatment"]==["d02"], "forward coverage mismatch")
     negative=read(folder/"negative.json")
-    assert negative["fingerprints"]==frozen["fingerprints"]
-    assert negative["status"]=="passed" and len(negative["cases"])==receipt["negative_cases"]==6
-    assert all(case["matched"] for case in negative["cases"].values())
+    require(negative["fingerprints"]==frozen["fingerprints"], "negative fingerprints mismatch")
+    require(negative["status"]=="passed" and len(negative["cases"])==receipt["negative_cases"]==6, "negative cases mismatch")
+    require(all(case["matched"] for case in negative["cases"].values()), "negative case unmatched")
     verified=read(folder/"verification.json")
-    assert verified["status"]=="passed" and verified["verified_reference_witnesses"]==receipt["verified_reference_witnesses"]==40
-    assert len(verified["forward_workers"])==receipt["verified_skill_worker_witnesses"]==2
-    assert all(row["status"]=="verified" for row in verified["forward_workers"])
+    require(verified["status"]=="passed" and verified["verified_reference_witnesses"]==receipt["verified_reference_witnesses"]==40, "verified witnesses mismatch")
+    require(len(verified["forward_workers"])==receipt["verified_skill_worker_witnesses"]==2, "forward_workers count mismatch")
+    require(all(row["status"]=="verified" for row in verified["forward_workers"]), "forward worker not verified")
     print("M2 archived fingerprints, 40 reference witnesses, 2 skill-worker witnesses and accounting replayed.")
 
 

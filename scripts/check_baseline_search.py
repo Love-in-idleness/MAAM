@@ -47,10 +47,15 @@ def fixture(root):
     return root / "suite.json"
 
 
+def require(condition, message="baseline search check failed"):
+    if not condition:
+        raise AssertionError(message)
+
+
 def response(root, **value):
     request = next_request(root)
-    assert request is not None
-    assert [s["module"] for s in request["inner_request"]["sources"]] == ["Base", "Tasks.Toy"]
+    require(request is not None, "expected next_request")
+    require([s["module"] for s in request["inner_request"]["sources"]] == ["Base", "Tasks.Toy"], "unexpected request sources")
     return submit(root, {"request_sha256": request["request_sha256"], **value})
 
 
@@ -69,7 +74,7 @@ def main(argv=None):
     checked = submit_attempt(seed, {"task_id": "toy", "request_sha256": request["request_sha256"],
         "proof": PADDED, "bridge": "Synthetic padding for strict-shorter controller check only."},
         lean=str(REPO / "scripts/lean_sandbox.py"))
-    assert checked["status"] == "verified", checked.get("failure")
+    require(checked["status"] == "verified", checked.get("failure"))
     inventory = output / "inventory.json"
     save_new(inventory, inventory_baseline([seed], ["toy"]))
     policy = {"schema_version": 1, "evidence_mode": "supplied_local", "max_sweeps": 3,
@@ -80,26 +85,26 @@ def main(argv=None):
     prepare_search(inventory, policy, root)
     initial = report(root)
     first = response(root, action="candidate", proof=SHORT, bridge="Remove synthetic unused padding.")
-    assert first["selected_source_tokens"] < initial["selected_source_tokens"]
-    assert first["stable_sweeps"] == 0
+    require(first["selected_source_tokens"] < initial["selected_source_tokens"], "shorter candidate must reduce tokens")
+    require(first["stable_sweeps"] == 0, "improvement must reset stable_sweeps")
     second = response(root, action="candidate", proof=PADDED, bridge="Deliberately longer valid fixture.")
-    assert second["selected_source_tokens"] == first["selected_source_tokens"]
-    assert second["stable_sweeps"] == 1
+    require(second["selected_source_tokens"] == first["selected_source_tokens"], "longer candidate must not replace incumbent")
+    require(second["stable_sweeps"] == 1, "expected 1 stable sweep")
     final = response(root, action="retain", reason="Retain the checked shorter fixture proof.")
-    assert final["status"] == "declared_search_finished", final
-    assert final["stable_sweeps"] == 2 and final["completed_sweeps"] == 3
-    assert next_request(root) is None and report(root) == final
+    require(final["status"] == "declared_search_finished", final)
+    require(final["stable_sweeps"] == 2 and final["completed_sweeps"] == 3, final)
+    require(next_request(root) is None and report(root) == final, "finished search must have no next_request")
 
     badroot = output / "rejection-search"
     prepare_search(inventory, {**policy, "max_sweeps": 1, "stable_sweeps": 1}, badroot)
     rejected = response(badroot, action="candidate", proof="by sorry", bridge="Intentional invalid fixture.")
-    assert rejected["status"] == "sweep_budget_exhausted", rejected
-    assert rejected["stable_sweeps"] == 0
-    assert rejected["selected_source_tokens"] == initial["selected_source_tokens"]
+    require(rejected["status"] == "sweep_budget_exhausted", rejected)
+    require(rejected["stable_sweeps"] == 0, "rejected candidate must not count as stable")
+    require(rejected["selected_source_tokens"] == initial["selected_source_tokens"], "rejected candidate must preserve incumbent")
     for state in (final, rejected):
-        assert not state["baseline_search_complete"] and not state["package_attribution_ready"]
-        assert not state["globally_shortest"] and not state["model_search_verified"]
-        assert state["generation_usage"] is None and state["actual_provider_calls"] == 0
+        require(not state["baseline_search_complete"] and not state["package_attribution_ready"], "unexpected completion claim")
+        require(not state["globally_shortest"] and not state["model_search_verified"], "unexpected optimality/model claim")
+        require(state["generation_usage"] is None and state["actual_provider_calls"] == 0, "unexpected generation usage")
     save_new(output / "summary.json", {"status": "passed", "verification": "actual isolated Lean 4.24.0",
         "lean_checks": 4, "provider_calls": 0, "generation_usage": None,
         "scope": "Supplied synthetic proofs validate workflow controls, not model search or package value.",

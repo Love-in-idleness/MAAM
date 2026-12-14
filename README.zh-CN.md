@@ -29,6 +29,7 @@ python -m maam rank --corpus examples/toy_corpus.json --format text
 - [证明预压缩与整包分账](docs/PROOF_PRECOMPRESSION.md) — 完整路线计量入口（`maam precompression --study ...`），共享模块计一次，区分可选采用、完整建库与已建库复用。
 - [成组求证控制器](docs/GROUPED_PROOF_SEARCH.md) — 共同预压缩、冻结、对照与候选阶段，支持整组复用局部辅助引理（`maam group-*`）。
 - [群论跨模块重写实验](docs/PROOF_REFACTORING.md) — 从四份归档旧证自动提取共享引理、核验改写后的原定理并计量全部 15 个题组（`maam refactor-proofs`）。
+- [跨论文理论包复用与多仓库 Lean 4 接入](docs/EXTERNAL_REUSE.zh-CN.md) — 面向 `PaperLib` / `formal-papers` 等外部 Lake 仓库群的跨论文复用发现、三类公理分层内核审计与整包压缩计量（`maam external-discover`、`maam external-reuse`）。
 - [固定快照复现指南](docs/REPRODUCTION.zh-CN.md) — Mathlib 固定快照（`d167cc6dc962ab340507362ea2f4bcfcff44f01b`）与单子覆盖实验（[实验摘要](reports/mathlib/summary.json)、[复现状态](results/reproduction_status.json)）。
 
 ## 当前进展

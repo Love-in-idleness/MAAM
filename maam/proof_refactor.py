@@ -65,11 +65,20 @@ def splice(term, edits):
     return data.decode()
 
 
+def _line_indent(data: bytes, start: int) -> str:
+    line_start = data.rfind(b"\n", 0, start) + 1
+    prefix = data[line_start:start].decode("utf-8", errors="replace")
+    leading = len(prefix) - len(prefix.lstrip(" \t"))
+    return prefix[:leading]
+
+
 def compact_local(term, sites):
+    raw = term.encode()
     edits = []
     for site in sites:
+        indent_str = _line_indent(raw, site["start"])
         candidate = f"have {site['name']} : {site['type']} := {site['term']}"
-        candidate = candidate.replace("\n", "\n    ")
+        candidate = candidate.replace("\n", "\n" + indent_str + "  ")
         if not site["live"]:
             # Delete the tactic contents while preserving the following line and indentation.
             candidate = ""
@@ -111,9 +120,9 @@ def shared_candidates(terms, sites, scope):
                     calls.append((target_id, site, arguments))
             if len(calls) < 2 or (len(scope) > 1 and len({c[0] for c in calls}) < 2):
                 continue
-            tail = terms[tid].encode()[anchor["after_name"]:anchor["stop"]].decode()
-            line_start = terms[tid].encode().rfind(b"\n", 0, anchor["start"]) + 1
-            padding = " " * (anchor["start"] - line_start)
+            raw = terms[tid].encode()
+            tail = raw[anchor["after_name"]:anchor["stop"]].decode()
+            padding = _line_indent(raw, anchor["start"])
             lines = tail.splitlines()
             tail = "\n".join([lines[0], *(line.removeprefix(padding) for line in lines[1:])])
             binders = "".join(f"\n    ({b['name']} : {b['type']})" for b in anchor["binders"])
@@ -139,8 +148,9 @@ def apply_shared(terms, sites, candidates, base, *, local=False):
             application = " ".join([qualified, *args])
             replacement = f"have {site['name']} := {application}"
             if local and not calls:
+                indent_str = _line_indent(terms[tid].encode(), site["start"])
                 helper = "have " + name + candidate["body"]
-                replacement = helper.replace("\n", "\n  ") + "\n  " + replacement
+                replacement = helper.replace("\n", "\n" + indent_str) + "\n" + indent_str + replacement
             edits[tid].append((site, replacement))
             arguments[tid].update(args)
             calls.append({"task": tid, "local_name": site["name"], "arguments": args,
@@ -264,6 +274,7 @@ def research_run(suite_path, archives, workdir, *, lean="lean"):
     start = states[origin][0]
     start_sites = individual[origin]["sites"]
     local = {tid: shared_candidates(start, start_sites, [tid]) for tid in ids}
+    seen_local = set()
     for count in (1, 2):
         label = f"individual-{count + 1}"
         revised, details = {}, []
@@ -271,9 +282,11 @@ def research_run(suite_path, archives, workdir, *, lean="lean"):
             change, _, _, log = apply_shared({tid: start[tid]}, start_sites, local[tid][:count], base, local=True)
             revised.update(change)
             details.extend(log["lemmas"])
-        if not details:
-            attempted[label] = {"status": "retained", "reason": "No repeated typed goal within one proof."}
+        key = canonical(revised)
+        if not details or key in seen_local:
+            attempted[label] = {"status": "retained", "reason": "No additional distinct repeated typed goal within one proof."}
             continue
+        seen_local.add(key)
         result = verify(label, revised, inspect=True)
         evidence[label] = {"lemmas": details, "removed_bindings": []}
         if result["status"] == "verified":
@@ -281,13 +294,16 @@ def research_run(suite_path, archives, workdir, *, lean="lean"):
 
     prepared.update(individual)
     proposals = shared_candidates(start, start_sites, ids)
+    seen_joint = set()
     for count in (1, 2):
         label = f"joint-{count + 1}"
         revised, helper, uses, details = apply_shared(start, start_sites, proposals[:count], base)
         evidence[label] = details
-        if not details["lemmas"]:
-            attempted[label] = {"status": "retained", "reason": "No reusable typed local statement."}
+        key = canonical({"revised": revised, "helper": helper, "uses": list(uses)})
+        if not details["lemmas"] or key in seen_joint:
+            attempted[label] = {"status": "retained", "reason": "No additional distinct reusable typed local statement."}
             continue
+        seen_joint.add(key)
         result = verify(label, revised, helper, uses, inspect=True)
         if result["status"] != "verified":
             continue
@@ -310,7 +326,8 @@ def research_run(suite_path, archives, workdir, *, lean="lean"):
     pending = [(tid, site) for tid in ids for site in sites[tid] if site["live"]]
     if pending:
         tid, site = max(pending, key=lambda item: item[1]["stop"] - item[1]["start"])
-        tactic = f"have {site['name']} : {site['type']} := by exact?".replace("\n", "\n    ")
+        indent_str = _line_indent(terms[tid].encode(), site["start"])
+        tactic = f"have {site['name']} : {site['type']} := by exact?".replace("\n", "\n" + indent_str + "  ")
         available = tuple(dict.fromkeys([*shared_uses, *([tid] if helper else [])]))
         changes.append(("reprove", {**terms, tid: splice(terms[tid], [(site, tactic)])}, available))
     control, treatment, mandatory = dict(prepared), dict(prepared), {}

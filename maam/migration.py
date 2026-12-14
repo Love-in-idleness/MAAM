@@ -48,7 +48,10 @@ def load_suite(path):
     nonempty_string(data.get("suite_id"), "suite_id")
     if not re.fullmatch(r"\d+\.\d+\.\d+", data.get("lean_version", "")):
         raise CorpusError("suite must pin an exact Lean version")
-    base = data.get("base", {})
+    base = data.get("base")
+    if not isinstance(base, dict):
+        raise CorpusError("base must be an object")
+    nonempty_string(base.get("id"), "base.id")
     base_modules = names(base.get("modules"), "base.modules")
     if base.get("allowed_axioms") != CORE_AXIOMS or base.get("allowed_core_prefixes") != ["Init"]:
         raise CorpusError("suite must use the fixed Init/core axiom policy")
@@ -56,7 +59,8 @@ def load_suite(path):
     if package_path == path or package_path.name == "suite.json":
         raise CorpusError("package path conflicts with the suite manifest")
     package = read_object(package_path)
-    if (package.get("schema_version") != 1 or package.get("base_id") != base.get("id")
+    if (type(package.get("schema_version")) is not int or package["schema_version"] != 1
+            or package.get("base_id") != base["id"]
             or package.get("status") != "proved_extension" or package.get("conjectures") != []):
         raise CorpusError("package must be a proved extension of this base")
     nonempty_string(package.get("package_id"), "package_id")
@@ -104,7 +108,9 @@ def load_suite(path):
         source_paths.append(source)
     if len(set(source_paths)) != len(source_paths):
         raise CorpusError("different modules must have different source paths")
-    budget = data.get("budget", {})
+    budget = data.get("budget")
+    if not isinstance(budget, dict):
+        raise CorpusError("budget must be an object")
     for field in ("max_attempts_per_task", "max_proof_bytes", "max_heartbeats",
                   "per_command_timeout_seconds", "per_attempt_timeout_seconds"):
         if type(budget.get(field)) is not int or budget[field] <= 0:
@@ -149,19 +155,27 @@ def start_session(suite, output, *, condition, solver_id, mode="interactive_agen
     return {"status": "session_created", "session": str(root), **record}
 
 
-def load_session(path):
+def load_session(path, *, allow_evaluator_drift=False):
     root = Path(path).resolve()
     session = unseal(root / "session.json")
     frozen = load_suite(root / "snapshot/suite.json")
-    if session["fingerprints"] != frozen["fingerprints"]:
+    if allow_evaluator_drift:
+        data_keys = ("suite_sha256", "package_sha256", "source_sha256")
+        eval_keys = ("evaluator_sha256", "reference_evaluator_sha256", "checker_sha256")
+        sf, ff = session.get("fingerprints"), frozen["fingerprints"]
+        if (not isinstance(sf, dict) or set(sf) != set(ff)
+                or any(sf[k] != ff[k] for k in data_keys)
+                or any(not isinstance(sf[k], str) or not re.fullmatch(r"[0-9a-f]{64}", sf[k]) for k in eval_keys)):
+            raise CorpusError("session snapshot or evaluator changed; start a new session")
+    elif session["fingerprints"] != frozen["fingerprints"]:
         raise CorpusError("session snapshot or evaluator changed; start a new session")
     if session["condition"] not in {"baseline", "treatment"}:
         raise CorpusError("invalid session condition")
     return root, session, frozen
 
 
-def task_request(path, task_id):
-    _, session, frozen = load_session(path)
+def task_request(path, task_id, *, allow_evaluator_drift=False):
+    _, session, frozen = load_session(path, allow_evaluator_drift=allow_evaluator_drift)
     data = frozen["manifest"]
     matches = [t for t in data["tasks"] if t["id"] == task_id]
     if len(matches) != 1:
@@ -253,7 +267,7 @@ def verify_attempt(frozen, request, source, artifact, *, lean="lean"):
 
         try:
             version = command([executable, "--version"], "toolchain")
-            match = re.search(r"version (\d+\.\d+\.\d+)", version)
+            match = re.search(r"version (\d+\.\d+\.\d+)(?:[^0-9A-Za-z.-]|$)", version)
             if match is None or match.group(1) != data["lean_version"]:
                 raise VerificationFailure("environment_unavailable", "toolchain", version)
             result["toolchain"] = version.strip()
@@ -276,7 +290,7 @@ def verify_attempt(frozen, request, source, artifact, *, lean="lean"):
                             for m in charged],
             }
             (work / "audit-input.json").write_text(json.dumps(config))
-            command([executable, "--run", str(CHECKER), "audit-input.json", "audit-output.json"], "audit")
+            command([executable, "--run", str(CHECKER.resolve()), "audit-input.json", "audit-output.json"], "audit")
             audit = read_object(work / "audit-output.json")
             measured = [s.get("module") for s in audit.get("sources", [])]
             targets = audit.get("targets", [])
@@ -332,7 +346,7 @@ def submit_attempt(path, submission, *, lean="lean"):
         save_new(root / "reservations" / f"{task_id}-{number:03d}.json", seal(pending))
         attempt.mkdir(exist_ok=False)
         save_new(attempt / "submission.json", submission)
-        (attempt / "Proof.lean").write_text(source, encoding="utf-8")
+        (attempt / "Proof.lean").write_bytes(source.encode("utf-8"))
         save_new(attempt / "pending.json", seal(pending))
         try:
             result = {**pending, **verify_attempt(frozen, request, source, attempt, lean=lean)}
@@ -343,8 +357,8 @@ def submit_attempt(path, submission, *, lean="lean"):
         return {**result, "artifact": str(attempt)}
 
 
-def session_report(path):
-    root, session, frozen = load_session(path)
+def session_report(path, *, allow_evaluator_drift=False):
+    root, session, frozen = load_session(path, allow_evaluator_drift=allow_evaluator_drift)
     rows = []
     for task in frozen["manifest"]["tasks"]:
         folder = root / "attempts" / task["id"]
@@ -358,7 +372,7 @@ def session_report(path):
         for number, reservation in enumerate(reserved, 1):
             pending = unseal(reservation)
             attempt = folder / f"{number:03d}"
-            request = task_request(path, task["id"])
+            request = task_request(path, task["id"], allow_evaluator_drift=allow_evaluator_drift)
             if (pending["task_id"] != task["id"] or pending["attempt"] != number
                     or pending["request_sha256"] != request["request_sha256"]):
                 raise CorpusError("attempt reservation does not match its task or request")
@@ -397,8 +411,9 @@ def session_report(path):
             "unsolved_meaning": "no verified witness observed under this budget; mathematical value remains unknown"}
 
 
-def compare_sessions(baseline, treatment):
-    left, right = session_report(baseline), session_report(treatment)
+def compare_sessions(baseline, treatment, *, allow_evaluator_drift=False):
+    left, right = (session_report(baseline, allow_evaluator_drift=allow_evaluator_drift),
+                   session_report(treatment, allow_evaluator_drift=allow_evaluator_drift))
     if left["condition"] != "baseline" or right["condition"] != "treatment":
         raise CorpusError("comparison requires baseline then treatment")
     if any(left[field] != right[field] for field in ("fingerprints", "budget", "solver")):

@@ -12,6 +12,11 @@ from maam.migration import save_new
 from maam.proofs import ProofSystem
 
 
+def require(condition, message="baseline attribution check failed"):
+    if not condition:
+        raise AssertionError(message)
+
+
 def check():
     # Tree-node lengths here demonstrate the identity, not measured Lean source.
     data = {"schema_version": 1, "system_id": "baseline-attribution-control-v1",
@@ -24,16 +29,16 @@ def check():
     old, _ = system.solve()
     augmented, _ = system.solve(reusable="L")
     historical = 1 + 99 * old["A"]
-    assert (historical, old["G"], old["L"], augmented["G"]) == (100, 40, 20, 35)
+    require((historical, old["G"], old["L"], augmented["G"]) == (100, 40, 20, 35), "tree proof lengths mismatch")
     gain = system.reuse_gain("L", ["G"])
-    assert gain["net_savings"] == -15
+    require(gain["net_savings"] == -15, "reuse_gain net_savings mismatch")
     # The algebra also applies to tree-node costs; do not label this as source data.
     parts = source_attribution(historical=historical, prepared=old["G"], control=old["G"],
                                treatment=augmented["G"], package=old["L"])
     parts["unit"] = "finite_tree_statement_length_units"
-    assert parts["historical_net_saving"] == 45
-    assert parts["old_tool_preparation_saving"] == 60
-    assert parts["package_associated_net_difference"] == -15
+    require(parts["historical_net_saving"] == 45, "historical_net_saving mismatch")
+    require(parts["old_tool_preparation_saving"] == 60, "old_tool_preparation_saving mismatch")
+    require(parts["package_associated_net_difference"] == -15, "package_associated_net_difference mismatch")
     return {"status": "passed", "proof_system": data, "attribution": parts,
             "baseline_optimality": "exact only in supplied finite tree-proof graph",
             "rule_correctness": "supplied by caller; not checked by Lean",

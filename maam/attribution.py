@@ -16,9 +16,9 @@ def portfolio_attribution(*, historical, prepared, control, treatment, unit,
     values = (historical, prepared, control, treatment)
     if any(x is not None and (type(x) is not int or x < 0) for x in values):
         raise CorpusError("portfolio costs must be nonnegative integers or unknown")
-    retained = [(historical, prepared), (prepared, control)]
+    retained = [(historical, prepared), (prepared, control), (historical, control)]
     if retain_prepared:
-        retained.append((prepared, treatment))
+        retained.extend([(prepared, treatment), (historical, treatment)])
     if any(a is not None and b is not None and b > a for a, b in retained):
         raise CorpusError("retained portfolios cannot discard a cheaper incumbent")
 
@@ -48,7 +48,8 @@ def source_attribution(*, historical, prepared, control, treatment, package):
     values = (historical, prepared, control, treatment, package)
     if any(x is not None and (type(x) is not int or x < 0) for x in values):
         raise CorpusError("source costs must be nonnegative integers or unknown")
-    for before, after in ((historical, prepared), (prepared, control), (prepared, treatment)):
+    for before, after in ((historical, prepared), (prepared, control), (historical, control),
+                          (prepared, treatment), (historical, treatment)):
         if before is not None and after is not None and after > before:
             raise CorpusError("retained proof portfolios cannot discard a cheaper incumbent")
 

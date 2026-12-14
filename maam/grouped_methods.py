@@ -29,6 +29,8 @@ def generate(request):
 
 
 def run(root, phase, *, lean="lean"):
+    if phase not in grouped_search.PHASES:
+        raise CorpusError("invalid grouped search phase")
     initial = grouped_search.report(root)
     remaining = initial["attempt_cap_per_stage"] - len(initial["stages"][phase]["outcomes"])
     decisions = []

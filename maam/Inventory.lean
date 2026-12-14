@@ -75,10 +75,11 @@ def inventory (env : Environment) (cfg : Config) : IO Json := do
         | some expression => IO.ofExcept (exprStats expression)
         | none => pure (0, [])
       total := total + signature + value
+      let depSet : Std.HashSet Name := (signatureRefs ++ valueRefs).foldl (fun acc dep => acc.insert dep) {}
       declarations := declarations.push <| Json.mkObj [
         ("name", toJson name.toString), ("kind", toJson (kind info)),
         ("signature_expr_nodes", toJson signature), ("value_expr_nodes", toJson value),
-        ("direct_dependencies", toJson ((signatureRefs ++ valueRefs).map Name.toString |>.mergeSort (· < ·)))]
+        ("direct_dependencies", toJson (depSet.toList.map Name.toString |>.mergeSort (· < ·)))]
     result := result.push <| Json.mkObj [
       ("module", toJson mod), ("expr_nodes", toJson total),
       ("declaration_count", toJson declarations.size), ("declarations", Json.arr declarations)]

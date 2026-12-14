@@ -138,6 +138,8 @@ def report(output):
                 raise CorpusError("execution outcome has no search attempt")
             response_path = source / "attempts" / f"{number:04d}" / "response.json"
             result_path = source / "attempts" / f"{number:04d}" / "result.json"
+            if not response_path.exists() or not result_path.exists():
+                raise CorpusError("execution outcome is missing its checked search records")
             if (result != {"slot": number, "generated_sha256": digest(generated.read_bytes()),
                            "search_response_sha256": digest(response_path.read_bytes()),
                            "search_result_sha256": digest(result_path.read_bytes())}
@@ -178,22 +180,23 @@ def execute_next(output):
         if state["status"] != "in_progress":
             raise CorpusError("execution has no available step; incomplete work cannot be retried")
         _, _, source = _load(root)
-        request = search.next_request(source)
-        pending = {"slot": request["slot"], "request_sha256": request["request_sha256"],
-                   "method": request["method"]["name"]}
-        with (root / "issued.jsonl").open("r+b") as journal:
-            journal.seek(0, 2)
-            journal.write(canonical(seal(pending)) + b"\n")
-            journal.flush()
-            os.fsync(journal.fileno())
-        response, evidence = methods.generate(request)
-        generated = root / "generated" / f"{request['slot']:04d}.json"
-        save_new(generated, seal({"slot": request["slot"], "request": request,
-                                  "response": response, "evidence": evidence}))
-        search.submit(source, response)
-        attempt = source / "attempts" / f"{request['slot']:04d}"
-        save_new(root / "outcomes" / f"{request['slot']:04d}.json", seal({"slot": request["slot"],
-            "generated_sha256": digest(generated.read_bytes()),
-            "search_response_sha256": digest((attempt / "response.json").read_bytes()),
-            "search_result_sha256": digest((attempt / "result.json").read_bytes())}))
+        with session_lock(source):
+            request = search.next_request(source)
+            pending = {"slot": request["slot"], "request_sha256": request["request_sha256"],
+                       "method": request["method"]["name"]}
+            with (root / "issued.jsonl").open("r+b") as journal:
+                journal.seek(0, 2)
+                journal.write(canonical(seal(pending)) + b"\n")
+                journal.flush()
+                os.fsync(journal.fileno())
+            response, evidence = methods.generate(request)
+            generated = root / "generated" / f"{request['slot']:04d}.json"
+            save_new(generated, seal({"slot": request["slot"], "request": request,
+                                      "response": response, "evidence": evidence}))
+            search.submit(source, response, _lock=False)
+            attempt = source / "attempts" / f"{request['slot']:04d}"
+            save_new(root / "outcomes" / f"{request['slot']:04d}.json", seal({"slot": request["slot"],
+                "generated_sha256": digest(generated.read_bytes()),
+                "search_response_sha256": digest((attempt / "response.json").read_bytes()),
+                "search_result_sha256": digest((attempt / "result.json").read_bytes())}))
     return report(root)

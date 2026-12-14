@@ -1,4 +1,5 @@
 """Small supplied-local searches over existing tools; no generation transport."""
+from contextlib import nullcontext
 from pathlib import Path
 import json
 import os
@@ -13,8 +14,8 @@ from .theory import digest, read_object
 
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = ("maam/baseline_search.py", "maam/baseline.py", "maam/migration.py",
-         "maam/theory.py", "maam/PackageCheck.lean", "scripts/lean_sandbox.py",
-         "scripts/control_baseline_search.py")
+         "maam/theory.py", "maam/PackageCheck.lean", "maam/lean_sandbox.py",
+         "scripts/lean_sandbox.py", "scripts/control_baseline_search.py")
 
 
 def _policy(value):
@@ -317,13 +318,16 @@ def next_request(root):
     return _request(root, plan, state["next_slot"], selected) if state["next_slot"] else None
 
 
-def submit(root, submission, *, lean=None):
+def submit(root, submission, *, lean=None, _lock=True):
     response = _response(submission)
     root = Path(root).resolve()
-    with session_lock(root):
+    with (session_lock(root) if _lock else nullcontext()):
         request = next_request(root)
         if request is None or response["request_sha256"] != request["request_sha256"]:
             raise CorpusError("search response belongs to a stale or unavailable request")
+        if (response["action"] == "candidate"
+                and len(response["proof"].encode()) > request["inner_request"]["budget"]["max_proof_bytes"]):
+            raise CorpusError("proof exceeds the frozen response-size budget")
         _, plan = _load(root)
         slot = plan["schedule"][request["slot"] - 1]
         pending = {"slot": request["slot"], "request_sha256": request["request_sha256"],

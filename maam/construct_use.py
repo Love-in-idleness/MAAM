@@ -12,6 +12,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from . import deepseek, migration as mig, method_use as previous
+from .compression import measure_sources
 from .corpus import CorpusError
 from .generation import observation
 from .lean_sandbox import lean_sandbox, probe
@@ -20,7 +21,6 @@ from .theory import digest, read_object
 from .transfer import commit_for
 from .method_use import (payload_for, bounded_response, _decision, _repair,
                          _check_logs, _preflight_record, _cost, _schedule)
-from scripts.measure_compressed_reference import measure_sources
 
 REPO = Path(__file__).resolve().parents[1]
 FIXTURE = REPO / "experiments/closure_use_v1/protocol.json"
@@ -136,7 +136,7 @@ def preflight(output):
             source = mig.proof_source(request, refs[task]["proof"])
             artifact = folder / task
             artifact.mkdir()
-            (artifact / "Proof.lean").write_text(source)
+            (artifact / "Proof.lean").write_bytes(source.encode("utf-8"))
             result = mig.verify_attempt(frozen, request, source, artifact, lean=str(lean))
             mig.save_new(artifact / "verification.json", result)
             evidence["references"][task] = {"source_sha256": digest(source.encode()),
@@ -157,7 +157,12 @@ def report(output):
     root, plan, frozen, guide = _load(output)
     preflight_evidence = _preflight_record(root, plan)
     config = plan["protocol"]["config"]
-    journal = [json.loads(line) for line in (root / "issued.jsonl").read_bytes().splitlines()]
+    try:
+        journal = [json.loads(line) for line in (root / "issued.jsonl").read_bytes().splitlines()]
+    except (OSError, ValueError) as exc:
+        raise CorpusError(f"invalid event journal: {exc}") from exc
+    if any(not isinstance(row, dict) for row in journal):
+        raise CorpusError("event journal entries must be JSON objects")
     for row in journal:
         if row.pop("seal_sha256", None) != digest(mig.canonical(row)):
             raise CorpusError("event journal changed")
@@ -218,9 +223,14 @@ def report(output):
                 outcome = _decision(raw, config)
                 if outcome["kind"] == "candidate":
                     source = outcome.pop("source")
-                    if (folder / "Proof.lean").read_text() != source:
+                    proof_path = folder / "Proof.lean"
+                    if not proof_path.exists():
+                        if (folder / "verification.json").exists() or (folder / "outcome.json").exists():
+                            raise CorpusError("missing Proof.lean for verified or completed event")
+                        outcome = None
+                    elif proof_path.read_bytes().decode("utf-8") != source:
                         raise CorpusError("Lean candidate is not the preserved provider output")
-                    if (folder / "verification.json").exists():
+                    elif (folder / "verification.json").exists():
                         verification = read_object(folder / "verification.json")
                         _check_logs(folder, verification)
                         row["verification_seconds"] = sum(c["seconds"] for c in verification["trace"])
@@ -234,6 +244,8 @@ def report(output):
                                 "absence_means": "No direct named dependency; inline or indirect use is unclassified."}
                         outcome = {"kind": verification["status"],
                                    "verification_sha256": digest(mig.canonical(verification))}
+                        if verification["status"] == "inconclusive":
+                            outcome["halt"] = True
                     else:
                         outcome = None
             if row["usage"] is None:
@@ -385,10 +397,12 @@ def execute_next(output, key_file, *, transport=None):
             mig.save_new(folder / "receipt.json", mig.seal(receipt))
             if outcome["kind"] == "candidate":
                 source = outcome.pop("source")
-                (folder / "Proof.lean").write_text(source)
+                (folder / "Proof.lean").write_bytes(source.encode("utf-8"))
                 with lean_sandbox() as lean:
                     verification = mig.verify_attempt(frozen, request, source, folder, lean=str(lean))
                 mig.save_new(folder / "verification.json", verification)
                 outcome = {"kind": verification["status"], "verification_sha256": digest(mig.canonical(verification))}
+                if verification["status"] == "inconclusive":
+                    outcome["halt"] = True
         mig.save_new(folder / "outcome.json", mig.seal(outcome))
         return report(root)

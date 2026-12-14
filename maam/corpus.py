@@ -113,7 +113,11 @@ class Corpus:
                     raise CorpusError(f"{source}: cannot use unproved conjecture {dep} as a proved dependency; declare assumptions as axioms")
                 self.users[dep][source] = count
         self.order = self._topological_order()
-        canonical = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        try:
+            canonical = json.dumps(data, sort_keys=True, ensure_ascii=False,
+                                   separators=(",", ":"), allow_nan=False)
+        except ValueError as exc:
+            raise CorpusError(f"corpus contains non-JSON values (e.g. NaN or Infinity): {exc}") from exc
         self.sha256 = hashlib.sha256(canonical.encode()).hexdigest()
 
     @classmethod

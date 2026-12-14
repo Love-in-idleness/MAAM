@@ -5,18 +5,18 @@ import shutil
 import zlib
 
 from . import migration as mig
+from .compression import measure_sources
 from .corpus import CorpusError
 from .lean_sandbox import lean_sandbox, probe
 from .theory import digest, read_object
 from .transfer import commit_for
-from scripts.measure_compressed_reference import measure_sources
 
 REPO = Path(__file__).resolve().parents[1]
 FIXTURE = REPO / "experiments/closure_transport_v1"
 TASKS = [f"c0{i}" for i in range(1, 7)]
 TOOLS = ("maam/closure_transport.py", "scripts/check_closure_transport.py", "maam/migration.py",
          "maam/theory.py", "maam/corpus.py", "maam/PackageCheck.lean", "maam/lean_sandbox.py",
-         "maam/transfer.py", "scripts/measure_compressed_reference.py", "scripts/check_theory_package.py")
+         "maam/transfer.py", "maam/compression.py")
 
 
 def _tools():
@@ -108,7 +108,7 @@ def report(output):
             folder = root / "math" / attempt["artifact"]
             if (folder / "submission.json").exists() and read_object(folder / "submission.json") != expected:
                 raise CorpusError("submitted proof differs from the author reference")
-            if (folder / "Proof.lean").exists() and (folder / "Proof.lean").read_text() != mig.proof_source(request, refs[task_id]["proof"]):
+            if (folder / "Proof.lean").exists() and (folder / "Proof.lean").read_bytes().decode("utf-8") != mig.proof_source(request, refs[task_id]["proof"]):
                 raise CorpusError("complete proof source differs from the author reference")
         selected = task["selected"]
         row = {"task_id": task_id, "status": task["status"], "attempts": task["attempts"],

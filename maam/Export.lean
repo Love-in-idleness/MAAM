@@ -17,17 +17,57 @@ def sortName : Name := Name.mkSimple "@Sort"
 def bump (counts : Counts) (name : Name) : Counts :=
   counts.insert name (counts.getD name 0 + 1)
 
-partial def collect (expr : Expr) (counts : Counts := {}) : Counts :=
-  match expr with
-  | .const name _ => bump counts name
-  | .sort _ => bump counts sortName
-  | .app f a => collect a (collect f counts)
-  | .lam _ type body _ => collect body (collect type counts)
-  | .forallE _ type body _ => collect body (collect type counts)
-  | .letE _ type value body _ => collect body (collect value (collect type counts))
-  | .mdata _ value => collect value counts
-  | .proj _ _ value => collect value counts
-  | _ => counts
+def children : Expr → Array Expr
+  | .app f x => #[f, x]
+  | .lam _ t b _ | .forallE _ t b _ => #[t, b]
+  | .letE _ t v b _ => #[t, v, b]
+  | .mdata _ x | .proj _ _ x => #[x]
+  | _ => #[]
+
+def collectShared (root : Expr) : Counts := Id.run do
+  -- Structural equality includes metadata wrappers: using Expr.eqv here could
+  -- identify a wrapper with its child and create a spurious self-edge.
+  let mut seen : Std.HashSet ExprStructEq := {}
+  let mut pending : Array (Expr × Bool) := #[(root, false)]
+  let mut order : Array Expr := #[]
+  while !pending.isEmpty do
+    let (e, finish) := pending.back!
+    pending := pending.pop
+    if finish then
+      order := order.push e
+    else if !(seen.contains ⟨e⟩) then
+      seen := seen.insert ⟨e⟩
+      pending := pending.push (e, true)
+      for child in children e do pending := pending.push (child, false)
+  let mut multiplicity : Std.HashMap ExprStructEq Nat := ({} : Std.HashMap ExprStructEq Nat).insert ⟨root⟩ 1
+  let mut result : Counts := {}
+  for e in order.reverse do
+    let count := multiplicity.getD ⟨e⟩ 0
+    match e with
+    | .const name _ => result := result.insert name (result.getD name 0 + count)
+    | .sort _ => result := result.insert sortName (result.getD sortName 0 + count)
+    | _ =>
+      for child in children e do
+        let key : ExprStructEq := ⟨child⟩
+        multiplicity := multiplicity.insert key (multiplicity.getD key 0 + count)
+  return result
+
+def collect (root : Expr) : Counts := Id.run do
+  -- Most declarations are small. Bound the ordinary tree walk so a compact
+  -- shared Expr cannot require exponentially many physical visits.
+  let mut pending := #[root]
+  let mut result : Counts := {}
+  let mut steps := 0
+  while !pending.isEmpty && steps < 4096 do
+    let e := pending.back!
+    pending := pending.pop
+    steps := steps + 1
+    match e with
+    | .const name _ => result := bump result name
+    | .sort _ => result := bump result sortName
+    | _ =>
+      for child in children e do pending := pending.push child
+  return if pending.isEmpty then result else collectShared root
 
 def refsJson (counts : Counts) : Json :=
   Json.mkObj (counts.toList.map fun (name, count) => (name.toString, toJson count))

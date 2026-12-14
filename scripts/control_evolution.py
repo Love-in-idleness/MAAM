@@ -8,7 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from maam import evolution
-from checkpoint_evolution import checkpoint
+from scripts.checkpoint_evolution import checkpoint
 
 
 def main():
@@ -29,7 +29,8 @@ def main():
     parser.add_argument("--checkpoints", type=Path,
                         help="Append a complete checkpoint before and after each operation")
     args = parser.parse_args()
-    if args.checkpoints and args.root.exists():
+    args.root = args.root.resolve()
+    if args.checkpoints and (args.root / "run.json").exists():
         checkpoint(args.root, args.checkpoints, "before:" + args.action)
     try:
         result = dispatch(args, parser)
@@ -37,6 +38,8 @@ def main():
         if args.checkpoints and (args.root / "run.json").exists():
             checkpoint(args.root, args.checkpoints, "after:" + args.action)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.action == "verify" and result.get("status") != "verified":
+        raise SystemExit(2)
 
 
 def dispatch(args, parser):
@@ -47,8 +50,12 @@ def dispatch(args, parser):
             construction=json.loads(args.construction.read_text()) if args.construction else None,
             runtime=json.loads(args.runtime.read_text()) if args.runtime else None)
     elif args.action == "register":
+        if not args.worker or not args.agent_id:
+            parser.error("register requires --worker and --agent-id")
         result = evolution.register(args.root, args.worker, args.agent_id)
     elif args.action == "verify":
+        if not args.worker:
+            parser.error("verify requires --worker")
         result = evolution.verify_return(args.root, args.worker, args.attempt, lean=args.lean)
     elif args.action == "measure":
         result = evolution.measure(args.root, lean=args.lean)

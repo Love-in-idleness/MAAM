@@ -10,6 +10,11 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from maam.migration import start_session, task_request, save_new
 
+def require(condition, message="skill packager check failed"):
+    if not condition:
+        raise AssertionError(message)
+
+
 def main():
     script=ROOT/"skills/evaluate-theory-package/scripts/pack_submission.py"
     with tempfile.TemporaryDirectory() as temp:
@@ -25,22 +30,22 @@ def main():
                  "--proof",str(root/"proof.lean"),"--bridge",str(root/"bridge.txt"),
                  "--output",str(root/"submission.json")]
         good=subprocess.run(command,capture_output=True,text=True)
-        assert good.returncode==0,good.stderr
+        require(good.returncode==0, good.stderr)
         response=json.loads((root/"submission.json").read_text())
-        assert response["request_sha256"]==request["request_sha256"] and response["task_id"]=="d02"
+        require(response["request_sha256"]==request["request_sha256"] and response["task_id"]=="d02", "submission metadata mismatch")
         again=subprocess.run(command,capture_output=True,text=True)
-        assert again.returncode!=0,"must not overwrite an existing submission"
+        require(again.returncode!=0, "must not overwrite an existing submission")
         request["condition"]="baseline"
         (root/"request.json").write_text(json.dumps(request))
         stale=subprocess.run(command[:-1]+[str(root/"stale.json")],capture_output=True,text=True)
-        assert stale.returncode!=0 and "request fingerprint mismatch" in stale.stderr
+        require(stale.returncode!=0 and "request fingerprint mismatch" in stale.stderr, "stale request must fail")
         save_new(root/"request-good.json",task_request(session,"d02"))
         (root/"proof.lean").write_text("x"*32769)
         oversize=command.copy()
         oversize[3]=str(root/"request-good.json")
         oversize[-1]=str(root/"oversize.json")
         bad=subprocess.run(oversize,capture_output=True,text=True)
-        assert bad.returncode!=0 and "response-size budget" in bad.stderr
+        require(bad.returncode!=0 and "response-size budget" in bad.stderr, "oversize proof must fail")
     print("Skill packager: valid request, no overwrite, stale request and response-size checks passed.")
 
 if __name__=="__main__":

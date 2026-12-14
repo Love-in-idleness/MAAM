@@ -8,15 +8,18 @@ zero-imputed. Optional scientific dependencies are isolated from the core CLI.
 """
 from array import array
 from collections import Counter, deque
+from contextlib import closing
 import argparse
 import csv
 import gzip
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import sqlite3
 import sys
+import tempfile
 
 import numpy as np
 from scipy.sparse import csr_matrix, coo_matrix
@@ -62,8 +65,11 @@ def fit(rows, low, high, minimum_count=20):
     if len(selected) < 2:
         return {"status": "insufficient_bins", "bins": len(selected), "range": [low, high], "minimum_count": minimum_count}
     r = linregress([v["x"] for v in selected], [v["median"] for v in selected])
-    return {"status": "fitted", "slope": float(r.slope), "intercept": float(r.intercept),
-            "r_squared": float(r.rvalue**2), "stderr": float(r.stderr), "bins": len(selected),
+    slope, intercept, r_squared, stderr = float(r.slope), float(r.intercept), float(r.rvalue**2), float(r.stderr)
+    if not all(math.isfinite(v) for v in (slope, intercept, r_squared, stderr)):
+        return {"status": "degenerate_bins", "bins": len(selected), "range": [low, high], "minimum_count": minimum_count}
+    return {"status": "fitted", "slope": slope, "intercept": intercept,
+            "r_squared": r_squared, "stderr": stderr, "bins": len(selected),
             "range": [low, high], "minimum_count": minimum_count,
             "weighting": "unweighted regression of exact-bucket medians; prespecified range"}
 
@@ -91,7 +97,7 @@ def condensed(graph):
     return dag, labels, sizes, cyclic
 
 
-def expansion(dag, admitted=None):
+def expansion(dag, admitted=None, exact_edges=None):
     n = dag.shape[0]
     reverse = dag.transpose().tocsr()
     pending = np.diff(dag.indptr).copy()
@@ -107,7 +113,11 @@ def expansion(dag, admitted=None):
             values[u] = 1
         else:
             deps = dag.indices[start:end]
-            values[u] = sum(int(w)*values[int(v)] for v, w in zip(deps, dag.data[start:end]))
+            if exact_edges is not None:
+                row_weights = exact_edges[u]
+                values[u] = sum(row_weights[int(v)] * values[int(v)] for v in deps)
+            else:
+                values[u] = sum(int(w)*values[int(v)] for v, w in zip(deps, dag.data[start:end]))
             depths[u] = 1 + max(int(depths[v]) for v in deps)
             tainted[u] |= any(tainted[v] for v in deps)
         done += 1
@@ -120,14 +130,25 @@ def expansion(dag, admitted=None):
     return values, depths, tainted
 
 
-def interest(dag, values, ws, wb, tainted, theorem, alpha=.85, beta=.5):
+def interest(dag, values, ws, wb, tainted, theorem, alpha=.85, beta=.5, *, exact_ws=None, exact_wb=None):
     logu = np.array([math.log2(v) for v in values])
-    wt = ws + wb
-    good = (ws > 0) & (wt > 0) & ~tainted
-    t = np.zeros(len(values))
-    t[good] = np.logaddexp(0, (logu[good]-np.log2(wt[good]))*math.log(2))
-    i = np.zeros(len(values))
-    i[good] = np.log1p(wb[good] / ws[good])
+    if exact_ws is not None and exact_wb is not None:
+        good = np.array([exact_ws[k] > 0 and (exact_ws[k] + exact_wb[k]) > 0 and not tainted[k]
+                         for k in range(len(values))], dtype=bool)
+        t = np.zeros(len(values))
+        i = np.zeros(len(values))
+        ln2 = math.log(2)
+        for k in np.flatnonzero(good):
+            wt_k = exact_ws[k] + exact_wb[k]
+            t[k] = float(np.logaddexp(0.0, (logu[k] - math.log2(wt_k)) * ln2))
+            i[k] = (math.log2(wt_k) - math.log2(exact_ws[k])) * ln2
+    else:
+        wt = ws + wb
+        good = (ws > 0) & (wt > 0) & ~tainted
+        t = np.zeros(len(values))
+        t[good] = np.logaddexp(0, (logu[good]-np.log2(wt[good]))*math.log(2))
+        i = np.zeros(len(values))
+        i[good] = np.log1p(wb[good] / ws[good])
     j = beta * (t/t.max() if t.max() else t) + (1-beta)*(i/i.max() if i.max() else i)
     q = (1-1e-12)*j/j.sum()+1e-12/len(j) if j.sum() else np.full(len(j), 1/len(j))
     weights = np.asarray(dag.sum(axis=1)).ravel().astype(float)
@@ -165,6 +186,8 @@ def analyse(input_path, output, index_path, config_path):
         if row["record"] == "metadata":
             metadata = row
             continue
+        if row["record"] != "node":
+            continue
         names.append(row["name"])
         kinds.append(row["kind"])
         modules.append(sys.intern(row.get("module", "")))
@@ -188,45 +211,112 @@ def analyse(input_path, output, index_path, config_path):
         raise ValueError("duplicate exported declarations")
     n = len(names)
     print(f"Read {n} vertices", flush=True)
-    columns, weights, ptr = array("i"), array("q"), array("q", [0])
-    ws, wb = np.zeros(n, dtype=np.int64), np.zeros(n, dtype=np.int64)
+    INT64_SAFE = 1 << 60
+    columns, ptr = array("i"), array("q", [0])
+    weights = array("q")
+    large_weights = None
+    total_edge_weight = 0
+    ws_list, wb_list = [0] * n, [0] * n
     primitive = np.array([k == "primitive" for k in kinds])
     graph_fingerprints = []
     cursor = 0
     for row in records(input_path):
         if row["record"] != "node":
             continue
-        if row["name"] != names[cursor]:
+        if cursor >= n or row["name"] != names[cursor]:
             raise ValueError("input order changed between passes")
         evidence = {k: row.get(k) for k in ("name", "kind", "module", "unsafe", "signature", "body")}
         graph_fingerprints.append(hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).digest())
-        refs = Counter(row.get("signature", {}))
-        ws[cursor] = sum(refs.values())
-        body = row.get("body") or {}
-        wb[cursor] = sum(body.values())
-        refs.update(body)
-        for dep, weight in refs.items():
+        sig = row.get("signature")
+        sig = {} if sig is None else sig
+        body = row.get("body")
+        body = {} if body is None else body
+        if not isinstance(sig, dict) or not isinstance(body, dict):
+            raise ValueError(f"invalid signature/body mapping: {row['name']}")
+        refs = Counter()
+        sig_total = 0
+        for dep, weight in sig.items():
             if dep not in index or type(weight) is not int or weight <= 0:
                 raise ValueError(f"invalid dependency: {row['name']} -> {dep}")
+            sig_total += weight
+            refs[dep] += weight
+        body_total = 0
+        for dep, weight in body.items():
+            if dep not in index or type(weight) is not int or weight <= 0:
+                raise ValueError(f"invalid dependency: {row['name']} -> {dep}")
+            body_total += weight
+            refs[dep] += weight
+        ws_list[cursor] = sig_total
+        wb_list[cursor] = body_total
+        for dep, weight in refs.items():
             columns.append(index[dep])
-            weights.append(weight)
+            total_edge_weight += weight
+            if large_weights is None and (weight >= INT64_SAFE or total_edge_weight >= INT64_SAFE):
+                large_weights = list(weights)
+            if large_weights is not None:
+                large_weights.append(weight)
+            else:
+                weights.append(weight)
         ptr.append(len(columns))
         cursor += 1
-    ws[primitive], wb[primitive] = 1, 0
-    graph = csr_matrix((np.frombuffer(weights, dtype=np.int64),
+    if cursor != n:
+        raise ValueError("input record count changed between passes")
+    for k in range(n):
+        if primitive[k]:
+            ws_list[k], wb_list[k] = 1, 0
+    if large_weights is not None:
+        # Use unit weights during SCC condensation so arbitrary-precision edge weights
+        # can never overflow int64 or float64; then populate normalized transition weights.
+        graph_data = np.ones(len(columns), dtype=np.float64)
+    else:
+        graph_data = np.frombuffer(weights, dtype=np.int64)
+    graph = csr_matrix((graph_data,
                         np.frombuffer(columns, dtype=np.int32), np.frombuffer(ptr, dtype=np.int64)), shape=(n, n))
     dag, labels, sizes, cyclic = condensed(graph)
     print(f"Condensed to {dag.shape[0]} vertices ({int(cyclic.sum())} cyclic components)", flush=True)
+    exact_edges = None
+    if large_weights is not None:
+        exact_edges = [{} for _ in range(dag.shape[0])]
+        for u in range(n):
+            su = int(labels[u])
+            row_map = exact_edges[su]
+            for idx in range(ptr[u], ptr[u + 1]):
+                sv = int(labels[columns[idx]])
+                if su != sv:
+                    row_map[sv] = row_map.get(sv, 0) + large_weights[idx]
+        # Replace dag.data with scale-free exact transition probabilities in (0, 1].
+        norm_data = np.empty(dag.nnz, dtype=np.float64)
+        for u in range(dag.shape[0]):
+            start, end = dag.indptr[u], dag.indptr[u + 1]
+            if start < end:
+                row_map = exact_edges[u]
+                row_sum_log2 = math.log2(sum(row_map.values()))
+                for pos in range(start, end):
+                    v = int(dag.indices[pos])
+                    norm_data[pos] = math.pow(2.0, math.log2(row_map[v]) - row_sum_log2)
+        dag = csr_matrix((norm_data, dag.indices, dag.indptr), shape=dag.shape)
     admitted = np.zeros(dag.shape[0], dtype=bool)
     for name in ("sorryAx", "Lean.sorryAx"):
         if name in index:
             admitted[labels[index[name]]] = True
-    values, depth, tainted = expansion(dag, admitted)
+    values, depth, tainted = expansion(dag, admitted, exact_edges=exact_edges)
     logu = np.array([math.log2(v) for v in values])
-    cws = np.bincount(labels, weights=ws, minlength=len(values))
-    cwb = np.bincount(labels, weights=wb, minlength=len(values))
     is_theorem = (np.bincount(labels, weights=np.array([k == "theorem" for k in kinds]), minlength=len(values)) == 1) & (sizes == 1)
-    pi, scores, rank_info = interest(dag, values, cws, cwb, tainted, is_theorem)
+    if large_weights is not None:
+        cws_int = [0] * len(values)
+        cwb_int = [0] * len(values)
+        for k in range(n):
+            c = int(labels[k])
+            cws_int[c] += ws_list[k]
+            cwb_int[c] += wb_list[k]
+        pi, scores, rank_info = interest(dag, values, None, None, tainted, is_theorem,
+                                         exact_ws=cws_int, exact_wb=cwb_int)
+    else:
+        ws_arr = np.array(ws_list, dtype=np.float64)
+        wb_arr = np.array(wb_list, dtype=np.float64)
+        cws = np.bincount(labels, weights=ws_arr, minlength=len(values))
+        cwb = np.bincount(labels, weights=wb_arr, minlength=len(values))
+        pi, scores, rank_info = interest(dag, values, cws, cwb, tainted, is_theorem)
     raw_source = np.array(source_tokens, dtype=np.int64)
     named = np.array([s == "named_source" for s in source_status]) & (raw_source > 0)
     any_source = (raw_source > 0)
@@ -265,10 +355,13 @@ def analyse(input_path, output, index_path, config_path):
     contributions = []
     for v, weight in zip(dag.indices[dag.indptr[max_c]:dag.indptr[max_c+1]],
                          dag.data[dag.indptr[max_c]:dag.indptr[max_c+1]]):
-        contribution = int(weight)*values[int(v)]
+        exact_w = exact_edges[max_c][int(v)] if exact_edges is not None else int(weight)
+        contribution = exact_w * values[int(v)]
+        fraction = math.pow(2.0, math.log2(contribution) - math.log2(values[max_c]))
         contributions.append({"dependency": representative[int(v)], "component_size": int(sizes[v]),
-            "references": int(weight), "dependency_unwrapped_log10": math.log10(values[int(v)]),
-            "contribution_log10": math.log10(contribution), "fraction_of_maximum": contribution/values[max_c]})
+            "references": exact_w if exact_w.bit_length() <= 3300 else str(exact_w.bit_length()) + "_bits",
+            "dependency_unwrapped_log10": math.log10(values[int(v)]),
+            "contribution_log10": math.log10(contribution), "fraction_of_maximum": fraction})
     contributions.sort(key=lambda r: (-r["contribution_log10"], r["dependency"]))
     save_rows(output/"max_expansion_dependencies.csv", contributions)
     landmarks = []
@@ -277,7 +370,8 @@ def analyse(input_path, output, index_path, config_path):
                    (name == target["name"] if "name" in target else name.endswith(target["suffix"]))
                    and modules[k] == target["module"]]
         landmarks.append({"expected": target, "matches": [
-            {"name": names[k], "source_status": source_status[k], "source_tokens": int(raw_source[k]),
+            {"name": names[k], "source_status": source_status[k],
+             "source_tokens": int(raw_source[k]) if raw_source[k] >= 0 else None,
              "source_tokens_without_modifiers": int(raw_core[k]) if raw_core[k] >= 0 else None,
              "unwrapped_log10": float(logu[labels[k]]/math.log2(10)), "depth": int(depth[labels[k]])}
             for k in matches]})
@@ -346,25 +440,45 @@ def analyse(input_path, output, index_path, config_path):
     write_json(output/"cycles.json", cycles)
     top = sorted((k for k in range(n) if kinds[k] == "theorem" and np.isfinite(scores[labels[k]])),
                  key=lambda k: (-pi[labels[k]], names[k]))[:100]
+    def _safe_ratio(num, den):
+        if not den:
+            return None
+        if not num:
+            return 0.0
+        log2_r = math.log2(num) - math.log2(den)
+        if log2_r >= 1024.0:
+            return None
+        return math.pow(2.0, log2_r)
+
     save_rows(output/"top_theorems_reference_basis.csv", [{
         "name": names[k], "module": modules[k], "score_reference": float(scores[labels[k]]),
-        "I1_reference": float(pi[labels[k]]), "I0_reference": float(wb[k]/ws[k]) if ws[k] else None,
-        "unwrapped_log2": float(logu[labels[k]]), "source_tokens": int(raw_source[k]),
+        "I1_reference": float(pi[labels[k]]), "I0_reference": _safe_ratio(wb_list[k], ws_list[k]),
+        "unwrapped_log2": float(logu[labels[k]]), "source_tokens": int(raw_source[k]) if raw_source[k] >= 0 else None,
         "source_status": source_status[k], "depth": int(depth[labels[k]])} for k in top])
     if index_path:
+        index_path = Path(index_path)
         index_path.parent.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(index_path)
-        db.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT)")
-        db.execute("INSERT INTO metadata VALUES ('summary', ?)", (json.dumps(summary),))
-        db.execute("CREATE TABLE metrics (name TEXT PRIMARY KEY, module TEXT, kind TEXT, component_size INTEGER, depth INTEGER, unwrapped_exact TEXT, unwrapped_log2 REAL, wrapped_source INTEGER, source_status TEXT, signature_references INTEGER, body_references INTEGER, I1_reference REAL, score_reference REAL, admitted_dependency INTEGER)")
-        db.executemany("INSERT INTO metrics VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
-            (name, modules[k], kinds[k], int(sizes[labels[k]]), int(depth[labels[k]]), str(values[labels[k]]),
-             float(logu[labels[k]]), int(raw_source[k]) if raw_source[k] >= 0 else None, source_status[k],
-             int(ws[k]), int(wb[k]), float(pi[labels[k]]),
-             float(scores[labels[k]]) if np.isfinite(scores[labels[k]]) and kinds[k] == "theorem" else None,
-             int(tainted[labels[k]])) for k, name in enumerate(names)))
-        db.commit()
-        db.close()
+        with tempfile.NamedTemporaryFile(dir=index_path.parent, prefix=f".{index_path.name}.",
+                                         suffix=".tmp", delete=False) as tmp_file:
+            tmp_index = Path(tmp_file.name)
+        try:
+            with closing(sqlite3.connect(tmp_index)) as db:
+                db.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT)")
+                db.execute("INSERT INTO metadata VALUES ('summary', ?)", (json.dumps(summary, allow_nan=False),))
+                db.execute("CREATE TABLE metrics (name TEXT PRIMARY KEY, module TEXT, kind TEXT, component_size INTEGER, is_cyclic INTEGER, depth INTEGER, unwrapped_exact TEXT, unwrapped_log2 REAL, wrapped_source INTEGER, source_status TEXT, signature_references INTEGER, body_references INTEGER, I1_reference REAL, score_reference REAL, admitted_dependency INTEGER)")
+                db.executemany("INSERT INTO metrics VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
+                    (name, modules[k], kinds[k], int(sizes[labels[k]]), int(cyclic[labels[k]]), int(depth[labels[k]]),
+                     str(values[labels[k]]) if values[labels[k]].bit_length() <= 3300 else None,
+                     float(logu[labels[k]]), int(raw_source[k]) if raw_source[k] >= 0 else None, source_status[k],
+                     ws_list[k] if ws_list[k] < (1 << 63) else None, wb_list[k] if wb_list[k] < (1 << 63) else None,
+                     float(pi[labels[k]]),
+                     float(scores[labels[k]]) if np.isfinite(scores[labels[k]]) and kinds[k] == "theorem" else None,
+                     int(tainted[labels[k]])) for k, name in enumerate(names)))
+                db.commit()
+            os.replace(tmp_index, index_path)
+        finally:
+            if tmp_index.exists():
+                tmp_index.unlink()
     plot(output, logu, depth, source_wrapped, med_depth, med_source, med_wrapped)
     print(json.dumps({k: summary[k] for k in ("vertices_before_scc", "vertices_after_scc", "maximum_depth", "maximum_unwrapped_log10", "source_status_counts")}, indent=2))
     return summary

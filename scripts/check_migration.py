@@ -15,22 +15,27 @@ from maam.theory import digest
 SUITE = ROOT/"experiments/hom_kernel_migration/suite.json"
 
 
+def require(condition, message="migration check failed"):
+    if not condition:
+        raise AssertionError(message)
+
+
 def forward_workers(output):
     path=SUITE.parent/"skill_forward.json"
     data=json.loads(path.read_text())
-    assert data["skill_sha256"]==digest((ROOT/"skills/evaluate-theory-package/SKILL.md").read_bytes())
+    require(data["skill_sha256"]==digest((ROOT/"skills/evaluate-theory-package/SKILL.md").read_bytes()), "skill_sha256 mismatch")
     results=[]
     for artifact in data["artifacts"]:
         condition=artifact["condition"]
         old_request=artifact["request"]
         original=artifact["submission"]
         unsigned={k:v for k,v in old_request.items() if k!="request_sha256"}
-        assert digest(canonical(unsigned))==old_request["request_sha256"]==original["request_sha256"]
+        require(digest(canonical(unsigned))==old_request["request_sha256"]==original["request_sha256"], "forward request_sha256 mismatch")
         session=output/("forward-"+condition)
         start_session(SUITE,session,condition=condition,solver_id=data["solver_id"])
         request=task_request(session,data["task_id"])
-        assert old_request["sources"]==request["sources"] and old_request["task"]==request["task"]
-        assert old_request["condition"]==condition and original["task_id"]==data["task_id"]
+        require(old_request["sources"]==request["sources"] and old_request["task"]==request["task"], "forward request sources/task mismatch")
+        require(old_request["condition"]==condition and original["task_id"]==data["task_id"], "forward condition/task_id mismatch")
         witness={"proof":original["proof"],"bridge":original["bridge"]}
         result=submit_attempt(session,payload(session,data["task_id"],witness))
         results.append({"condition":condition,"status":result["status"],"failure":result.get("failure"),

@@ -14,20 +14,20 @@ import time
 from zoneinfo import ZoneInfo
 
 from . import deepseek, migration as mig
+from .compression import measure_sources
 from .corpus import CorpusError
 from .generation import observation
 from .lean_sandbox import lean_sandbox, probe
 from .live_calibration import read_private_key
 from .theory import CHECKER, digest, read_object
 from .transfer import commit_for
-from scripts.measure_compressed_reference import measure_sources
 
 REPO = Path(__file__).resolve().parents[1]
 FIXTURE = REPO / "experiments/method_use_v1/protocol.json"
 TOOLS = ("maam/method_use.py", "scripts/control_method_use.py", "maam/lean_sandbox.py",
          "maam/migration.py", "maam/theory.py", "maam/PackageCheck.lean", "maam/generation.py",
          "maam/deepseek.py", "maam/live_calibration.py", "maam/transfer.py", "maam/corpus.py",
-         "scripts/measure_compressed_reference.py", "scripts/check_theory_package.py")
+         "maam/compression.py")
 INSTRUCTIONS = (
     "Solve the single Lean 4.24.0 goal using the supplied sources. Return only a JSON object "
     "with exactly one string field, proof, containing the complete Proof.lean source. "
@@ -172,7 +172,7 @@ def preflight(output):
             source = mig.proof_source(request, refs[task]["proof"])
             artifact = folder / task
             artifact.mkdir()
-            (artifact / "Proof.lean").write_text(source)
+            (artifact / "Proof.lean").write_bytes(source.encode("utf-8"))
             result = mig.verify_attempt(frozen, request, source, artifact, lean=str(lean))
             mig.save_new(artifact / "verification.json", result)
             evidence["references"][task] = {"source_sha256": digest(source.encode()),
@@ -222,7 +222,7 @@ def _child_call(folder, transport, key, payload, seconds):
         mig.save_new(folder / "result.json", {"ok": True, "status": status, "request_id": request_id})
     except Exception as exc:
         message = str(exc)
-        safe = message if re.fullmatch(r"provider_http_[0-9]{3}|credential_echo_blocked|credential_in_payload_blocked|provider_response_too_large", message) else "provider_request_failed"
+        safe = message if re.fullmatch(r"provider_http_[0-9]{3}|credential_echo_blocked|credential_in_payload_blocked|provider_response_too_large|provider_deadline_exceeded", message) else "provider_request_failed"
         mig.save_new(folder / "result.json", {"ok": False, "error": safe})
 
 
@@ -236,7 +236,7 @@ def bounded_response(key, payload, seconds, *, transport=deepseek.response):
         process.start()
         try:
             process.join(timeout=max(0, deadline - time.monotonic()))
-            if process.is_alive() or time.monotonic() > deadline:
+            if process.is_alive():
                 raise OSError("provider_deadline_exceeded")
             if process.exitcode != 0 or not (folder / "result.json").exists():
                 raise OSError("provider_request_failed")
@@ -264,7 +264,7 @@ def _preflight_record(root, plan):
         _check_logs(root / "preflight" / task, result)
         if (row["source_sha256"] != digest(source.encode()) or row["status"] != "verified"
                 or digest(mig.canonical(result)) != row["result_sha256"] or result["status"] != "verified"
-                or (root / "preflight" / task / "Proof.lean").read_text() != source):
+                or (root / "preflight" / task / "Proof.lean").read_bytes().decode("utf-8") != source):
             raise CorpusError("reference evidence changed")
     return evidence
 
@@ -281,11 +281,12 @@ def _repair(row, verification=None):
     # No provider reasoning, unrelated sessions, or private host paths enter repair.
     diagnostic = row["kind"]
     if verification is not None:
-        diagnostic = verification.get("failure", {}).get("message", diagnostic)
+        failure = verification.get("failure") or {}
+        diagnostic = failure.get("message", diagnostic)
         diagnostic = diagnostic.replace(str(CHECKER), "PackageCheck.lean")
         diagnostic = re.sub(r"/tmp/maam-attempt-[^/\s:]+", "/work", diagnostic)
         if "/home/" in diagnostic:
-            diagnostic = verification.get("failure", {}).get("kind", "verification_failed")
+            diagnostic = failure.get("kind", "verification_failed")
     return {"previous_candidate": row.get("candidate_output", ""), "checker_error": diagnostic}
 
 
@@ -293,7 +294,12 @@ def report(output):
     root, plan, frozen, guide = _load(output)
     preflight_evidence = _preflight_record(root, plan)
     config = plan["protocol"]["config"]
-    journal = [json.loads(line) for line in (root / "issued.jsonl").read_bytes().splitlines()]
+    try:
+        journal = [json.loads(line) for line in (root / "issued.jsonl").read_bytes().splitlines()]
+    except (OSError, ValueError) as exc:
+        raise CorpusError(f"invalid event journal: {exc}") from exc
+    if any(not isinstance(row, dict) for row in journal):
+        raise CorpusError("event journal entries must be JSON objects")
     for row in journal:
         if row.pop("seal_sha256", None) != digest(mig.canonical(row)):
             raise CorpusError("event journal changed")
@@ -354,9 +360,14 @@ def report(output):
                 outcome = _decision(raw, config)
                 if outcome["kind"] == "candidate":
                     source = outcome.pop("source")
-                    if (folder / "Proof.lean").read_text() != source:
+                    proof_path = folder / "Proof.lean"
+                    if not proof_path.exists():
+                        if (folder / "verification.json").exists() or (folder / "outcome.json").exists():
+                            raise CorpusError("missing Proof.lean for verified or completed event")
+                        outcome = None
+                    elif proof_path.read_bytes().decode("utf-8") != source:
                         raise CorpusError("Lean candidate is not the preserved provider output")
-                    if (folder / "verification.json").exists():
+                    elif (folder / "verification.json").exists():
                         verification = read_object(folder / "verification.json")
                         _check_logs(folder, verification)
                         row["verification_seconds"] = sum(c["seconds"] for c in verification["trace"])
@@ -369,6 +380,8 @@ def report(output):
                                 "absence_means": "No direct named dependency; inline or indirect use is unclassified."}
                         outcome = {"kind": verification["status"],
                                    "verification_sha256": digest(mig.canonical(verification))}
+                        if verification["status"] == "inconclusive":
+                            outcome["halt"] = True
                     else:
                         outcome = None
             if row["usage"] is None:
@@ -519,10 +532,12 @@ def execute_next(output, key_file, *, transport=None):
             mig.save_new(folder / "receipt.json", mig.seal(receipt))
             if outcome["kind"] == "candidate":
                 source = outcome.pop("source")
-                (folder / "Proof.lean").write_text(source)
+                (folder / "Proof.lean").write_bytes(source.encode("utf-8"))
                 with lean_sandbox() as lean:
                     verification = mig.verify_attempt(frozen, request, source, folder, lean=str(lean))
                 mig.save_new(folder / "verification.json", verification)
                 outcome = {"kind": verification["status"], "verification_sha256": digest(mig.canonical(verification))}
+                if verification["status"] == "inconclusive":
+                    outcome["halt"] = True
         mig.save_new(folder / "outcome.json", mig.seal(outcome))
         return report(root)

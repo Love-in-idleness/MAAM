@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from contextlib import contextmanager
+import http.client
 import json
 import math
 import os
@@ -152,8 +153,15 @@ def openai_response(payload, timeout):
         response = build_opener(NoRedirect()).open(request, timeout=timeout)
     except HTTPError as exc:
         response = exc
+    except http.client.HTTPException as exc:
+        raise OSError("provider_http_protocol_error") from exc
     with response:
-        raw = response.read(4 * 1024 * 1024 + 1)
+        try:
+            raw = response.read(4 * 1024 * 1024 + 1)
+        except http.client.HTTPException as exc:
+            raise OSError("provider_http_protocol_error") from exc
+        if len(raw) > 4 * 1024 * 1024:
+            raise OSError("provider_response_too_large")
         return response.code, response.headers.get("x-request-id"), raw
 
 
@@ -317,8 +325,13 @@ def report(root):
             pending_call = next(r for r in calls if r["result"] is None)
             reservation = unseal(root / item["condition"] / "reservations" /
                                  f"{item['task_id']}-{attempts[-1]:03d}.json")
-            if (pending_call["receipt"] is None or reservation["submission_sha256"] != digest(canonical(
-                    submission_for(pending_call["pending"], pending_call["receipt"])))):
+            if pending_call["receipt"] is None:
+                raise CorpusError("interrupted Lean attempt differs from its provider response")
+            try:
+                expected_submission = submission_for(pending_call["pending"], pending_call["receipt"])
+            except ValueError as exc:
+                raise CorpusError("interrupted Lean attempt differs from its provider response") from exc
+            if reservation["submission_sha256"] != digest(canonical(expected_submission)):
                 raise CorpusError("interrupted Lean attempt differs from its provider response")
         if len(calls) > budget["max_calls_per_task"]:
             raise CorpusError("recorded generation exceeds the frozen task budget")
@@ -391,7 +404,7 @@ def generate_one(root, record, item, state, transport, lean, transport_kind):
     try:
         status, request_id, raw = transport(pending["payload"], budget["request_timeout_seconds"])
         result.update(http_status=status, request_id=request_id)
-    except (OSError, TimeoutError) as exc:
+    except (OSError, TimeoutError, http.client.HTTPException) as exc:
         raw = b""
         result["feedback"] = {"kind": "transport_error", "exception_type": type(exc).__name__}
     (folder / "response.bin").write_bytes(raw)
@@ -404,6 +417,7 @@ def generate_one(root, record, item, state, transport, lean, transport_kind):
     result["transport"] = transport_kind
     # Save usage before Lean: an interrupted verification still has its receipt.
     save_new(folder / "receipt.json", seal(receipt))
+    submission = None
     try:
         response = json.loads(raw)
         if not isinstance(response, dict):
@@ -416,19 +430,26 @@ def generate_one(root, record, item, state, transport, lean, transport_kind):
             result["feedback"] = {"kind": result["status"], "provider_status": response.get("status"),
                                   "incomplete_details": response.get("incomplete_details")}
         else:
-            submission = submission_for(pending, receipt)
-            with lean_environment():
-                formal = submit_attempt(root / item["condition"], submission, lean=lean)
-            attempt = Path(formal["artifact"])
-            result.update(status=formal["status"], feedback=formal.get("failure"),
-                          verification={"attempt": formal["attempt"],
-                                        "sha256": digest((attempt / "result.json").read_bytes()),
-                                        "submission_sha256": digest((attempt / "submission.json").read_bytes())})
+            candidate = submission_for(pending, receipt)
+            if len(candidate["proof"].encode()) > request["budget"]["max_proof_bytes"]:
+                raise CorpusError("proof exceeds the frozen response-size budget")
+            submission = candidate
     except (ValueError, CorpusError) as exc:
         if result["feedback"] is None:
             result.update(status="invalid_response", feedback={"kind": "invalid_response", "message": str(exc)})
+    if submission is not None:
+        with lean_environment():
+            formal = submit_attempt(root / item["condition"], submission, lean=lean)
+        attempt = Path(formal["artifact"])
+        result.update(status=formal["status"], feedback=formal.get("failure"),
+                      verification={"attempt": formal["attempt"],
+                                    "sha256": digest((attempt / "result.json").read_bytes()),
+                                    "submission_sha256": digest((attempt / "submission.json").read_bytes())})
     save_new(folder / "result.json", seal(result))
     return result
+
+
+_stop_predicate = None
 
 
 def run(root, *, lean="lean", transport=None):
@@ -456,6 +477,8 @@ def run(root, *, lean="lean", transport=None):
             elif any(r["result"] and r["result"]["status"] == "provider_exceeded_output_limit"
                      for r in call_records(root, record)):
                 reason = "provider_exceeded_output_limit"
+            elif _stop_predicate is not None:
+                reason = _stop_predicate()
             ready = next((t for t in state["tasks"] if t["status"] == "ready"), None)
             if reason or ready is None:
                 save_new(root / "stop.json", seal({"reason": reason or "schedule_exhausted",

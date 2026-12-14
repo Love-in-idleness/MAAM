@@ -126,7 +126,7 @@ class IndependentProtocolTests(unittest.TestCase):
         feedback["worker"] = "w02"
         self.rewrite_record(path, feedback)
         with self.assertRaisesRegex(CorpusError, "own-condition feedback"):
-            summarize(run)
+            summarize(run, allow_evaluator_drift=True)
 
     def test_erasing_environment_failure_cannot_restore_budget(self):
         import shutil
@@ -134,7 +134,7 @@ class IndependentProtocolTests(unittest.TestCase):
         (run / "baseline/reservations/d06-001.json").unlink()
         shutil.rmtree(run / "baseline/attempts/d06/001")
         with self.assertRaises(CorpusError):
-            summarize(run)
+            summarize(run, allow_evaluator_drift=True)
 
     def test_resealed_return_cannot_replace_original_proof(self):
         run = self.archived_run()
@@ -143,7 +143,7 @@ class IndependentProtocolTests(unittest.TestCase):
         returned["submission"]["proof"] = "by sorry"
         self.rewrite_record(path, returned)
         with self.assertRaisesRegex(CorpusError, "returned artifact"):
-            summarize(run)
+            summarize(run, allow_evaluator_drift=True)
 
     def test_resealed_inventory_cannot_shrink_target(self):
         run = self.archived_run()
@@ -155,13 +155,13 @@ class IndependentProtocolTests(unittest.TestCase):
         module["expr_nodes"] -= 1
         self.rewrite_record(path, measured)
         with self.assertRaisesRegex(CorpusError, "target inventory"):
-            summarize(run)
+            summarize(run, allow_evaluator_drift=True)
 
     def test_unregistered_extra_return_is_rejected(self):
         run = self.archived_run()
         (run / "returns/w99-001.json").write_text("{}")
         with self.assertRaisesRegex(CorpusError, "extra or missing"):
-            summarize(run)
+            summarize(run, allow_evaluator_drift=True)
 
 
 if __name__ == "__main__":
