@@ -2,6 +2,7 @@ name: Theory-package reference
 on:
   push:
     paths:
+      - 'maam/common.py'
       - 'maam/theory.py'
       - 'maam/PackageCheck.lean'
       - 'maam/cli.py'
@@ -10,6 +11,7 @@ on:
       - '.github/workflows/theory-package.yml'
   pull_request:
     paths:
+      - 'maam/common.py'
       - 'maam/theory.py'
       - 'maam/PackageCheck.lean'
       - 'experiments/hom_kernel/**'

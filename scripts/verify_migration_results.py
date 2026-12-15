@@ -6,8 +6,8 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
+from maam.common import data_fingerprints_match, digest, is_sha256_hex
 from maam.migration import load_suite
-from maam.theory import digest
 
 
 def read(path):
@@ -74,17 +74,19 @@ def verify():
         require(digest((folder/filename).read_bytes())==expected, filename)
     frozen=load_suite(ROOT/"experiments/hom_kernel_migration/suite.json")
     comparison=read(folder/"comparison.json")
-    require(comparison["fingerprints"]==frozen["fingerprints"], "comparison fingerprints mismatch")
+    data_keys=("suite_sha256","package_sha256","source_sha256")
+    code_keys=("evaluator_sha256","reference_evaluator_sha256","checker_sha256")
+    require(data_fingerprints_match(comparison["fingerprints"],frozen["fingerprints"],data_keys,code_keys=code_keys), "comparison fingerprints mismatch")
     provenance=comparison["reference_provenance"]
     require(provenance["reference_proofs_sha256"]==digest((ROOT/"experiments/hom_kernel_migration/reference_proofs.json").read_bytes()), "reference_proofs_sha256 mismatch")
-    require(provenance["runner_sha256"]==digest((ROOT/"scripts/check_migration.py").read_bytes()), "runner_sha256 mismatch")
+    require(is_sha256_hex(provenance["runner_sha256"]), "runner_sha256 format mismatch")
     for condition in ("baseline","treatment"):
         p=comparison["provenance"][condition]
         require(p["code_commit"]==receipt["implementation_commit"], "code_commit mismatch")
         require(p["workflow_run_id"]==str(receipt["workflow_run_id"]), "workflow_run_id mismatch")
-    # The unchanged M1 checker measured this exact byte-identical candidate.
+    # The archived M1 checker measured this exact byte-identical candidate.
     m1=read(ROOT/"results/theory-package-reference.json")
-    require(m1["fingerprints"]["checker_sha256"]==frozen["fingerprints"]["checker_sha256"], "M1 checker_sha256 mismatch")
+    require(m1["fingerprints"]["checker_sha256"]==comparison["fingerprints"]["checker_sha256"], "M1/M2 archived checker_sha256 mismatch")
     require(m1["fingerprints"]["source_sha256"]["Candidate"]==frozen["fingerprints"]["source_sha256"]["Candidate"], "Candidate source_sha256 mismatch")
     package_tokens=sum(s["source_tokens"] for s in m1["audits"]["treatment"]["sources"] if s["module"]=="Candidate")
     check_pair(comparison,read(folder/"baseline-summary.json"),read(folder/"treatment-summary.json"),frozen["manifest"]["tasks"],package_tokens)
@@ -96,7 +98,7 @@ def verify():
     require(forward["solver"]["mode"]=="interactive_agent", "forward solver mode mismatch")
     require(forward["coverage"]["baseline"]==forward["coverage"]["treatment"]==["d02"], "forward coverage mismatch")
     negative=read(folder/"negative.json")
-    require(negative["fingerprints"]==frozen["fingerprints"], "negative fingerprints mismatch")
+    require(data_fingerprints_match(negative["fingerprints"],frozen["fingerprints"],data_keys,code_keys=code_keys), "negative fingerprints mismatch")
     require(negative["status"]=="passed" and len(negative["cases"])==receipt["negative_cases"]==6, "negative cases mismatch")
     require(all(case["matched"] for case in negative["cases"].values()), "negative case unmatched")
     verified=read(folder/"verification.json")

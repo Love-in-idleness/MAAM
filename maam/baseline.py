@@ -1,11 +1,11 @@
 """Inventory existing baseline certificates; this does not perform optimisation."""
 from pathlib import Path
 
+from . import __version__
+from .common import canonical, digest, read_object, unseal
 from .corpus import CorpusError
-from .migration import canonical, load_session, session_report, task_request, unseal
-from .theory import digest, read_object
+from .migration import load_session, session_report, task_request
 
-REPO = Path(__file__).resolve().parents[1]
 METRIC = "full_proof_module_source_tokens"
 
 
@@ -94,17 +94,14 @@ def inventory_baseline(sessions, task_ids):
             if row["selected"] is None or tokens < row["selected"]["proof_source_tokens"]:
                 row["selected"] = witness
     missing = [t for t in task_ids if rows[t]["selected"] is None]
-    tools = {p: digest((REPO / p).read_bytes()) for p in (
-        "maam/baseline.py", "maam/migration.py", "maam/theory.py",
-        "maam/PackageCheck.lean", "maam/lean_sandbox.py", "scripts/lean_sandbox.py")}
     metric = {"name": METRIC, "measured_field": "audit.sources[Proof].source_tokens",
-              "checker_sha256": tools["maam/PackageCheck.lean"]}
+              "tool_version": __version__}
     certificates = [rows[t]["selected"] for t in task_ids]
     return {"schema_version": 1,
         "status": "known_baseline_pool_frozen" if not missing else "baseline_witnesses_missing",
         "knowledge": knowledge, "knowledge_sha256": digest(canonical(knowledge)),
         "source_metric": metric, "source_metric_sha256": digest(canonical(metric)),
-        "tool_sha256": tools, "sessions": provenance, "tasks": list(rows.values()),
+        "tool_version": __version__, "sessions": provenance, "tasks": list(rows.values()),
         "selected_certificates_sha256": digest(canonical(certificates)), "missing_tasks": missing,
         "selection": "strictly shortest recorded verified source; ties keep first session",
         "generation_usage": None, "generation_usage_status": "not_inspected_unknown",

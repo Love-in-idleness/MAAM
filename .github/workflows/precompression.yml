@@ -2,9 +2,10 @@ name: Complete proof portfolios
 on:
   push:
     paths:
+      - 'maam/common.py'
+      - 'maam/compression.py'
       - 'maam/precompression.py'
       - 'maam/attribution.py'
-      - 'maam/migration.py'
       - 'maam/PackageCheck.lean'
       - 'scripts/check_precompression.py'
       - 'experiments/precompression_v1/**'

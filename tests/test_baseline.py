@@ -163,8 +163,8 @@ class BaselineTests(unittest.TestCase):
             self.assertIs(result[flag], False)
         self.assertIsNone(result["generation_usage"])
         self.assertIsNone(result["sessions"][0]["generation_usage"])
-        self.assertIn("maam/PackageCheck.lean", result["tool_sha256"])
-        self.assertIn("scripts/lean_sandbox.py", result["tool_sha256"])
+        self.assertIn("tool_version", result)
+        self.assertNotIn("tool_sha256", result)
 
     def test_cli_writes_fresh_outputs_and_reports_missing_with_nonzero_status(self):
         spec = importlib.util.spec_from_file_location("prepare_baseline", ROOT / "scripts/prepare_baseline.py")

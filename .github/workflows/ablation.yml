@@ -2,6 +2,7 @@ name: Theory-package ablations
 on:
   push:
     paths:
+      - 'maam/common.py'
       - 'maam/ablation.py'
       - 'maam/Inventory.lean'
       - 'maam/migration.py'
@@ -13,6 +14,7 @@ on:
       - '.github/workflows/ablation.yml'
   pull_request:
     paths:
+      - 'maam/common.py'
       - 'maam/ablation.py'
       - 'maam/Inventory.lean'
       - 'maam/migration.py'

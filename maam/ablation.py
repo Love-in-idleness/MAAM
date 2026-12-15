@@ -11,10 +11,10 @@ import subprocess
 import tempfile
 import time
 
+from .common import canonical, data_fingerprints_match, digest, inside, read_object, save_new, seal, unseal
 from .corpus import CorpusError
-from .migration import (canonical, load_suite, proof_source, save_new, seal,
-                        start_session, submit_attempt, task_request, unseal)
-from .theory import CHECKER, digest, inside, read_object
+from .migration import load_suite, proof_source, start_session, submit_attempt, task_request
+from .theory import CHECKER
 
 INVENTORY = Path(__file__).with_name("Inventory.lean")
 
@@ -349,7 +349,12 @@ def analyse_variants(study, variants):
 def validate_variant(loaded, evidence):
     variant, frozen = loaded["variant"], loaded["frozen"]
     if (evidence["id"] != variant["id"] or evidence["condition"] != variant["condition"]
-            or evidence["suite_fingerprints"] != frozen["fingerprints"]):
+            or not data_fingerprints_match(
+                evidence.get("suite_fingerprints"),
+                frozen["fingerprints"],
+                ("suite_sha256", "package_sha256", "source_sha256"),
+                code_keys=("evaluator_sha256", "reference_evaluator_sha256", "checker_sha256"),
+            )):
         raise CorpusError("variant evidence fingerprint or condition mismatch")
     tasks = frozen["manifest"]["tasks"]
     if [r["id"] for r in evidence["tasks"]] != [t["id"] for t in tasks]:

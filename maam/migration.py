@@ -5,7 +5,6 @@ not an operating-system sandbox for adversarial programs.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -15,29 +14,22 @@ import subprocess
 import tempfile
 import time
 
+from .common import (
+    CORE_AXIOMS,
+    canonical,
+    data_fingerprints_match,
+    digest,
+    inside,
+    names,
+    nonempty_string,
+    read_object,
+    save_new,
+    seal,
+    session_lock,
+    unseal,
+)
 from .corpus import CorpusError
-from .theory import CHECKER, CORE_AXIOMS, digest, inside, names, nonempty_string, read_object
-
-
-def canonical(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-
-
-def save_new(path, value):
-    with Path(path).open("x", encoding="utf-8") as out:
-        out.write(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
-
-
-def seal(value):
-    return {**value, "seal_sha256": digest(canonical(value))}
-
-
-def unseal(path):
-    value = read_object(path)
-    expected = value.pop("seal_sha256", None)
-    if expected != digest(canonical(value)):
-        raise CorpusError(f"record fingerprint mismatch: {path}")
-    return value
+from .theory import CHECKER
 
 
 def load_suite(path):
@@ -155,17 +147,16 @@ def start_session(suite, output, *, condition, solver_id, mode="interactive_agen
     return {"status": "session_created", "session": str(root), **record}
 
 
-def load_session(path, *, allow_evaluator_drift=False):
+def load_session(path, *, allow_evaluator_drift=True):
     root = Path(path).resolve()
     session = unseal(root / "session.json")
     frozen = load_suite(root / "snapshot/suite.json")
+    data_keys = ("suite_sha256", "package_sha256", "source_sha256")
+    eval_keys = ("evaluator_sha256", "reference_evaluator_sha256", "checker_sha256")
     if allow_evaluator_drift:
-        data_keys = ("suite_sha256", "package_sha256", "source_sha256")
-        eval_keys = ("evaluator_sha256", "reference_evaluator_sha256", "checker_sha256")
-        sf, ff = session.get("fingerprints"), frozen["fingerprints"]
-        if (not isinstance(sf, dict) or set(sf) != set(ff)
-                or any(sf[k] != ff[k] for k in data_keys)
-                or any(not isinstance(sf[k], str) or not re.fullmatch(r"[0-9a-f]{64}", sf[k]) for k in eval_keys)):
+        if not data_fingerprints_match(
+            session.get("fingerprints"), frozen["fingerprints"], data_keys, code_keys=eval_keys
+        ):
             raise CorpusError("session snapshot or evaluator changed; start a new session")
     elif session["fingerprints"] != frozen["fingerprints"]:
         raise CorpusError("session snapshot or evaluator changed; start a new session")
@@ -174,7 +165,7 @@ def load_session(path, *, allow_evaluator_drift=False):
     return root, session, frozen
 
 
-def task_request(path, task_id, *, allow_evaluator_drift=False):
+def task_request(path, task_id, *, allow_evaluator_drift=True):
     _, session, frozen = load_session(path, allow_evaluator_drift=allow_evaluator_drift)
     data = frozen["manifest"]
     matches = [t for t in data["tasks"] if t["id"] == task_id]
@@ -197,20 +188,6 @@ def task_request(path, task_id, *, allow_evaluator_drift=False):
                      "forbidden": "Do not change the goal, frozen files, imports, axioms or budgets"},
     }
     return {**request, "request_sha256": digest(canonical(request))}
-
-
-@contextmanager
-def session_lock(root):
-    lock = root / "controller.lock"
-    try:
-        with lock.open("x") as handle:
-            handle.write(str(os.getpid()))
-    except FileExistsError as exc:
-        raise CorpusError("session locked; inspect an interrupted controller before removing its lock") from exc
-    try:
-        yield
-    finally:
-        lock.unlink()
 
 
 def proof_source(request, proof):

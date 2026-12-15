@@ -2,6 +2,7 @@ name: Frozen proof migrations
 on:
   push:
     paths:
+      - 'maam/common.py'
       - 'maam/migration.py'
       - 'maam/theory.py'
       - 'maam/PackageCheck.lean'
@@ -14,6 +15,7 @@ on:
       - '.github/workflows/migration.yml'
   pull_request:
     paths:
+      - 'maam/common.py'
       - 'maam/migration.py'
       - 'maam/theory.py'
       - 'maam/PackageCheck.lean'

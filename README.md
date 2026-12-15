@@ -18,6 +18,7 @@ The first command measures a supplied proof of `A ∧ B → B`, reporting reduct
 ## Documentation
 
 ### Research Objective & Plan
+- [Architecture & Pipeline Separation](docs/ARCHITECTURE.md) — Four-pipeline layout, layered `maam/` dependency graph, data-fingerprint provenance policy, and `v0.1.0` archival boundary.
 - [Tool Reuse & Whole-Package Compression Objective](docs/REUSE_COMPRESSION_OBJECTIVE.md) — Current research focus, full-cost accounting, proof-selection rules, and stopping criteria.
 - [Research Plan & Progress](docs/RESEARCH_PLAN.md) — Milestones (M0–M4), observed experimental evidence, and open research questions.
 

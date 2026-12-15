@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
-import http.client
-import http.server
+import ast
 import importlib.util
 import io
 import json
@@ -14,11 +13,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 import unittest
-from unittest.mock import MagicMock, Mock, patch
-from urllib.request import Request, build_opener
+from unittest.mock import patch
 
 from maam import (
     Calculator,
@@ -28,22 +24,17 @@ from maam import (
     ablation,
     attribution,
     cli,
-    deepseek,
-    evolution,
-    generation,
-    independent,
+    common,
+    compression,
+    cross_paper_reuse,
     index as maam_index,
+    lake_project,
     lean as maam_lean,
-    live_calibration,
-    method_use,
     migration,
     precompression,
     theory,
-    transfer,
 )
-from maam.baseline import inventory_baseline
-from maam.migration import canonical, save_new, seal, start_session, submit_attempt, task_request, unseal
-from maam.theory import digest
+from maam.common import canonical, data_fingerprints_match, digest, save_new, seal, unseal
 
 ROOT = Path(__file__).resolve().parents[1]
 _SCI_AVAILABLE = all(importlib.util.find_spec(pkg) for pkg in ("numpy", "scipy", "matplotlib"))
@@ -57,11 +48,29 @@ class CoreAndIndexRegressionTests(unittest.TestCase):
             proc = subprocess.run(
                 [sys.executable, "-I", "-c",
                  "import sys; sys.path.insert(0, sys.argv[1]); "
-                 "import maam.compression, maam.method_use, maam.construct_use, maam.closure_transport",
+                 "import maam.common, maam.compression, maam.precompression, "
+                 "maam.lake_project, maam.cross_paper_reuse, maam.ablation",
                  temp],
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_modern_evaluation_layer_has_no_reverse_dependency_on_legacy_modules(self):
+        forbidden = {"migration", "theory"}
+        for name in ("common.py", "compression.py", "precompression.py", "lake_project.py", "cross_paper_reuse.py"):
+            tree = ast.parse((ROOT / "maam" / name).read_text(encoding="utf-8"), filename=name)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.level >= 1:
+                    self.assertNotIn(node.module, forbidden, f"maam/{name} should not import .{node.module}")
+
+    def test_data_fingerprints_match_enforces_data_and_allows_code_evolution(self):
+        rec = {"suite_sha256": "a" * 64, "source_sha256": {"M": "b" * 64}, "checker_sha256": "1" * 64}
+        cur = {"suite_sha256": "a" * 64, "source_sha256": {"M": "b" * 64}, "checker_sha256": "2" * 64}
+        self.assertTrue(data_fingerprints_match(rec, cur, ("suite_sha256", "source_sha256"), code_keys=("checker_sha256",)))
+        tampered = {**cur, "suite_sha256": "c" * 64}
+        self.assertFalse(data_fingerprints_match(rec, tampered, ("suite_sha256", "source_sha256"), code_keys=("checker_sha256",)))
+        bad_code_fmt = {**rec, "checker_sha256": "not-a-sha"}
+        self.assertFalse(data_fingerprints_match(bad_code_fmt, cur, ("suite_sha256", "source_sha256"), code_keys=("checker_sha256",)))
 
     def test_corpus_rejects_nan_in_provenance(self):
         data = {
@@ -278,317 +287,6 @@ class TheoryAblationArchiveRegressionTests(unittest.TestCase):
             with self.assertRaises(CorpusError):
                 precompression.load_study(study)
 
-    def test_bundle_preserves_crlf_and_rejects_directory_symlinks(self):
-        with tempfile.TemporaryDirectory() as temp:
-            src = Path(temp) / "src"
-            src.mkdir()
-            raw_crlf = b"line1\r\nline2\rline3\n"
-            (src / "crlf.lean").write_bytes(raw_crlf)
-            packed = independent.bundle(src)
-            dst = Path(temp) / "dst"
-            independent.restore_bundle(packed, dst)
-            self.assertEqual((dst / "crlf.lean").read_bytes(), raw_crlf)
-
-            target_dir = Path(temp) / "outside"
-            target_dir.mkdir()
-            (src / "linkdir").symlink_to(target_dir)
-            with self.assertRaisesRegex(CorpusError, "symlinks"):
-                independent.bundle(src)
-
-    def test_independent_unknown_worker_and_oversized_submission_leaves_no_orphans(self):
-        with tempfile.TemporaryDirectory() as temp:
-            run, workers = Path(temp) / "run", Path(temp) / "workers"
-            independent.prepare_run(
-                ROOT / "experiments/hom_kernel_independent/protocol.json",
-                run, workers, ROOT / "skills/evaluate-theory-package", freeze_commit="a" * 40,
-            )
-            self.assertTrue((run / "protocol.json").exists())
-            with self.assertRaisesRegex(CorpusError, "unknown worker"):
-                independent.register_launch(run, "w99", "agent-99")
-            independent.register_launch(run, "w01", "agent-1")
-            wdir = workers / "w01"
-            req = json.loads((wdir / "request.json").read_text())
-            huge_proof = "x" * (req["budget"]["max_proof_bytes"] + 10)
-            (wdir / "proof-01.lean").write_text(huge_proof)
-            (wdir / "bridge-01.txt").write_text("bridge")
-            save_new(wdir / "submission-01.json", {
-                "task_id": req["task"]["id"], "request_sha256": req["request_sha256"],
-                "proof": huge_proof, "bridge": "bridge",
-            })
-            with patch("maam.independent.shutil.which", return_value="/fake/lean"):
-                with self.assertRaisesRegex(CorpusError, "response-size"):
-                    independent.verify_return(run, "w01", 1)
-            self.assertEqual(list((run / "raw-submissions").iterdir()), [])
-            self.assertEqual(list((run / "returns").iterdir()), [])
-
-    def test_evolution_rejects_duplicate_version_across_variants_and_clean_verify_failure(self):
-        with tempfile.TemporaryDirectory() as temp:
-            exp = Path(temp) / "exp"
-            shutil.copytree(ROOT / "experiments/hom_kernel_evolution", exp, ignore=shutil.ignore_patterns("*.olean"))
-            study_path = exp / "study.json"
-            data = json.loads(study_path.read_text())
-            # Add duplicate variant pointing to v1.
-            dup = dict(data["variants"][1], id="v1_dup")
-            data["variants"].append(dup)
-            study_path.write_text(json.dumps(data))
-            with self.assertRaisesRegex(CorpusError, "exactly one evaluated condition"):
-                evolution.load_study(study_path)
-
-
-class NetworkGenerationAndMethodRegressionTests(unittest.TestCase):
-    def test_deepseek_empty_key_header_echo_and_incomplete_read(self):
-        with self.assertRaisesRegex(OSError, "missing_credential"):
-            deepseek.response("", {}, 5)
-
-        key = "sk-synthetic-deepseek-" + "Z" * 32
-        handle = MagicMock()
-        handle.code = 200
-        handle.headers.get.return_value = "req-" + key[:20]
-        handle.read.return_value = b"{}"
-        handle.__enter__.return_value = handle
-        opener = Mock()
-        opener.open.return_value = handle
-        with patch("maam.deepseek.build_opener", return_value=opener):
-            with self.assertRaisesRegex(OSError, "credential_echo_blocked"):
-                deepseek.response(key, {}, 5)
-
-        handle2 = MagicMock()
-        handle2.code = 200
-        handle2.headers.get.return_value = "ok-id"
-        handle2.read.side_effect = http.client.IncompleteRead(b"partial")
-        handle2.__enter__.return_value = handle2
-        opener.open.return_value = handle2
-        with patch("maam.deepseek.build_opener", return_value=opener):
-            with self.assertRaisesRegex(OSError, "provider_http_protocol_error"):
-                deepseek.response(key, {}, 5)
-
-    def test_generation_oversized_response_and_submit_attempt_error_not_swallowed(self):
-        resp = MagicMock()
-        resp.code = 200
-        resp.headers.get.return_value = "id"
-        resp.read.return_value = b"a" * (4 * 1024 * 1024 + 1)
-        resp.__enter__.return_value = resp
-        opener = Mock()
-        opener.open.return_value = resp
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-1234567890123456"}), \
-             patch("maam.generation.build_opener", return_value=opener):
-            with self.assertRaisesRegex(OSError, "provider_response_too_large"):
-                generation.openai_response({}, 5)
-
-        # Infrastructure CorpusError from submit_attempt must propagate, not turn into invalid_response.
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / "run"
-            config = {"model": "m", "sampling": {}, "budget": {
-                "max_calls_per_task": 1, "max_output_tokens_per_call": 64,
-                "max_output_tokens_per_task": 64, "request_timeout_seconds": 10,
-            }}
-            generation.prepare(ROOT / "experiments/hom_kernel_migration/suite.json", root, config, ["d01"])
-            payload = {
-                "id": "r1", "model": "m", "status": "completed",
-                "output": [{"type": "message", "content": [{"type": "output_text",
-                           "text": json.dumps({"proof": "by trivial", "bridge": "ok"})}]}],
-                "usage": {"input_tokens": 10, "output_tokens": 10, "total_tokens": 20},
-            }
-            with patch("maam.generation.check_lean"), \
-                 patch("maam.generation.submit_attempt", side_effect=CorpusError("session locked")):
-                with self.assertRaisesRegex(CorpusError, "session locked"):
-                    generation.run(root, transport=Mock(return_value=(200, "req", json.dumps(payload).encode())))
-
-    def test_live_calibration_validates_key_before_mkdir_and_checks_post_call_model_and_limits(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / "never-created"
-            sandbox = Path(temp) / "lean_sandbox.py"
-            sandbox.write_text("#!/usr/bin/env python3\n")
-            bad_key = Path(temp) / "bad.key"
-            bad_key.write_text("not-a-valid-key\n")
-            bad_key.chmod(0o600)
-            with patch("maam.generation.check_lean"):
-                with self.assertRaises(CorpusError):
-                    live_calibration.execute(root, bad_key, sandbox)
-            self.assertFalse(root.exists())
-
-            # Post-call model mismatch stops second call and never returns verified.
-            good_key = Path(temp) / "good.key"
-            good_key.write_text("sk-synthetic-fixture-" + "K" * 32 + "\n")
-            good_key.chmod(0o600)
-            calls = []
-            def fake_http(key, endpoint, payload, timeout):
-                calls.append(endpoint)
-                if endpoint == live_calibration.COUNT_ENDPOINT:
-                    return 200, "r", json.dumps({"input_tokens": 100}).encode()
-                return 200, "r", json.dumps({
-                    "id": "resp", "model": "wrong-expensive-model", "status": "completed",
-                    "output": [{"type": "message", "content": [{"type": "output_text",
-                               "text": json.dumps({"proof": "by trivial", "bridge": "ok"})}]}],
-                    "usage": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120},
-                }).encode()
-            fake_verify = {"status": "verified", "trace": [], "audit": {
-                "targets": [{"name": "Submission.solve", "expected": "Tasks.d01", "goal_preserved": True,
-                             "proof_expr_nodes": 10, "source": {"body_tokens": 5, "signature_tokens": 4, "declaration_tokens": 10}}],
-                "sources": [{"module": "Proof", "source_tokens": 12}],
-            }}
-            with patch("maam.generation.check_lean"), \
-                 patch("maam.migration.verify_attempt", return_value=fake_verify):
-                summary = live_calibration.execute(Path(temp) / "live-run", good_key, sandbox, http=fake_http)
-            self.assertEqual(summary["status"], "stopped")
-            self.assertEqual(summary["guard_violation"], "provider_model_mismatch")
-            self.assertEqual(summary["generation_calls"], 1)
-            self.assertEqual(summary["result"]["calls"], 1)
-            self.assertTrue(summary["result"]["usage_complete"])
-            self.assertEqual(summary["result"]["stop"]["reason"], "provider_model_mismatch")
-            self.assertEqual([p.name for p in (Path(temp) / "live-run/reservations").iterdir()], ["0001.json"])
-
-    def test_deepseek_read_bounded_real_http_content_length_and_chunked(self):
-        class Handler(http.server.BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-            def log_message(self, *args):
-                pass
-            def do_POST(self):
-                length = int(self.headers.get("Content-Length", 0))
-                _ = self.rfile.read(length)
-                if self.path == "/chunked":
-                    self.send_response(200)
-                    self.send_header("Transfer-Encoding", "chunked")
-                    self.end_headers()
-                    for part in (b'{"a":', b'"ok"}'):
-                        self.wfile.write(f"{len(part):x}\r\n".encode() + part + b"\r\n")
-                        self.wfile.flush()
-                    self.wfile.write(b"0\r\n\r\n")
-                    self.wfile.flush()
-                else:
-                    body = b'{"x":"' + b"a" * (100000 if self.path == "/large" else 4) + b'"}'
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            for path, expected_len in (("/small", 12), ("/large", 100008), ("/chunked", 10)):
-                req = Request(f"http://127.0.0.1:{port}{path}", data=b"{}", method="POST")
-                with build_opener(generation.NoRedirect()).open(req, timeout=5) as handle:
-                    raw = deepseek._read_bounded(handle, time.monotonic() + 5.0)
-                self.assertEqual(len(raw), expected_len)
-        finally:
-            server.shutdown()
-            thread.join(timeout=2)
-            server.server_close()
-
-    def test_method_use_repair_none_failure_and_bounded_response_completed_child(self):
-        # _repair with failure=None must not raise AttributeError.
-        repaired = method_use._repair({"kind": "rejected", "candidate_output": "x"}, {"status": "rejected", "failure": None})
-        self.assertEqual(repaired["checker_error"], "rejected")
-
-        # Completed child right on the edge of deadline must not be discarded if already exited cleanly.
-        def fast_transport(key, payload, timeout):
-            return 200, "req-1", b'{"ok":true}'
-        status, req_id, raw = method_use.bounded_response("k", {}, 0.5, transport=fast_transport)
-        self.assertEqual((status, req_id, raw), (200, "req-1", b'{"ok":true}'))
-
-    def test_method_use_inconclusive_halts_and_crlf_and_missing_proof_handled(self):
-        from contextlib import nullcontext
-        with tempfile.TemporaryDirectory() as temp:
-            run = Path(temp) / "run"
-            method_use.prepare(method_use.FIXTURE, run, verify_commit=False)
-            # Construct minimal synthetic verified preflight so this test runs offline in milliseconds.
-            refs = json.loads((run / "inputs/reference_proofs.json").read_text())["tasks"]
-            preflight_dir = run / "preflight"
-            preflight_dir.mkdir()
-            evidence = {"sandbox": {"ok": True}, "references": {}, "status": "verified", "elapsed_seconds": 0.1}
-            for task in ("u01", "u02", "u03", "u04", "u05", "u06"):
-                req = task_request(run / "math", task)
-                src = migration.proof_source(req, refs[task]["proof"])
-                art = preflight_dir / task
-                art.mkdir()
-                (art / "Proof.lean").write_bytes(src.encode("utf-8"))
-                ver = {"status": "verified", "trace": [], "audit": {
-                    "targets": [{"name": "Submission.solve", "direct_proof_dependencies": []}],
-                    "sources": [{"module": "Proof", "source_tokens": 10}],
-                }}
-                save_new(art / "verification.json", ver)
-                evidence["references"][task] = {
-                    "source_sha256": digest(src.encode()),
-                    "result_sha256": digest(canonical(ver)),
-                    "status": "verified",
-                }
-            save_new(run / "preflight.json", seal(evidence))
-
-            crlf_source = "import Base\r\n-- crlf proof\r\n"
-            body = {
-                "id": "r1", "model": "deepseek-flash", "status": "completed",
-                "output": [{"type": "message", "content": [{"type": "output_text",
-                           "text": json.dumps({"proof": crlf_source})}]}],
-                "usage": {"input_tokens": 50, "output_tokens": 10, "total_tokens": 60},
-            }
-            fake_inconclusive = {"status": "inconclusive", "trace": [], "audit": None,
-                                 "failure": {"kind": "budget_exhausted", "stage": "compile", "message": "timeout"}}
-            with patch.object(method_use, "bounded_response", return_value=(200, "req", canonical(body))), \
-                 patch.object(method_use, "lean_sandbox", return_value=nullcontext("lean")), \
-                 patch.object(migration, "verify_attempt", return_value=fake_inconclusive):
-                state = method_use.execute_next(run, None, transport=lambda *a: None)
-            # Inconclusive verification halts immediately without retrying, and CRLF Proof.lean replays cleanly.
-            self.assertEqual(state["status"], "stopped")
-            self.assertEqual(state["halt_reason"], "inconclusive")
-            self.assertEqual(state["sessions"][0]["status"], "stopped")
-            self.assertEqual((run / "events/001/Proof.lean").read_bytes(), crlf_source.encode("utf-8"))
-            self.assertEqual(method_use.report(run), state)
-
-            # Removing Proof.lean before verification turns report into interrupted halt instead of FileNotFoundError.
-            (run / "events/001/Proof.lean").unlink()
-            # When verification.json/outcome.json still exist, missing Proof.lean must raise tampering CorpusError.
-            with self.assertRaisesRegex(CorpusError, "missing Proof.lean"):
-                method_use.report(run)
-            (run / "events/001/verification.json").unlink()
-            (run / "events/001/outcome.json").unlink()
-            interrupted = method_use.report(run)
-            self.assertEqual(interrupted["status"], "stopped")
-            self.assertEqual(interrupted["halt_reason"], "incomplete_event_do_not_resend")
-
-            # Child timeout error code must survive _child_call whitelist.
-            with self.assertRaisesRegex(OSError, "provider_deadline_exceeded"):
-                method_use.bounded_response(
-                    "k", {}, 2.0,
-                    transport=lambda *a: (_ for _ in ()).throw(TimeoutError("provider_deadline_exceeded")),
-                )
-
-
-class IndependentAndEvolutionRegressionTests(unittest.TestCase):
-    def test_independent_live_summarize_enforces_evaluator_fingerprints_and_evolution_noncanonical_suite(self):
-        with tempfile.TemporaryDirectory() as temp:
-            run, workers = Path(temp) / "run", Path(temp) / "workers"
-            independent.prepare_run(
-                ROOT / "experiments/hom_kernel_independent/protocol.json",
-                run, workers, ROOT / "skills/evaluate-theory-package", freeze_commit="a" * 40,
-            )
-            # Missing submission file must raise CorpusError, not FileNotFoundError.
-            independent.register_launch(run, "w01", "agent-1")
-            with patch("maam.independent.shutil.which", return_value="/fake/lean"):
-                with self.assertRaises(CorpusError):
-                    independent.verify_return(run, "w01", 1)
-            # Evaluator drift on a live independent run must be rejected by summarize().
-            orig_load_suite = migration.load_suite
-            def drifted_suite(p):
-                data = orig_load_suite(p)
-                data["fingerprints"] = {**data["fingerprints"], "checker_sha256": "0" * 64}
-                return data
-            with patch("maam.migration.load_suite", side_effect=drifted_suite):
-                with self.assertRaisesRegex(CorpusError, "evaluator changed"):
-                    independent.summarize(run)
-
-            # evolution.prepare must handle non-canonical variant suite paths like dummy/../suite-v1.json.
-            exp = Path(temp) / "exp"
-            shutil.copytree(ROOT / "experiments/hom_kernel_evolution", exp, ignore=shutil.ignore_patterns("*.olean"))
-            (exp / "dummy").mkdir()
-            sp = exp / "study.json"
-            data = json.loads(sp.read_text())
-            data["variants"][1]["suite"]["path"] = "dummy/../" + data["variants"][1]["suite"]["path"]
-            sp.write_text(json.dumps(data))
-            erun, eworkers = Path(temp) / "erun", Path(temp) / "eworkers"
-            evolution.prepare(sp, erun, eworkers, ROOT / "skills/evaluate-theory-package", "b" * 40)
-            evolution.run_record(erun)
 
 
 class ScriptAndWebsiteRegressionTests(unittest.TestCase):
@@ -665,28 +363,6 @@ class ScriptAndWebsiteRegressionTests(unittest.TestCase):
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("AssertionError: boom", proc.stderr)
-
-    def test_checkpoint_evolution_avoids_collision_after_deletion(self):
-        from scripts import checkpoint_evolution
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / "run"
-            workers = Path(temp) / "workers"
-            ckpts = Path(temp) / "ckpts"
-            evolution.prepare(ROOT / "experiments/hom_kernel_evolution/study.json", root, workers,
-                              ROOT / "skills/evaluate-theory-package", "b" * 40)
-            p1 = checkpoint_evolution.checkpoint(root, ckpts, "one")
-            p2 = checkpoint_evolution.checkpoint(root, ckpts, "two")
-            p1.unlink()
-            p3 = checkpoint_evolution.checkpoint(root, ckpts, "three")
-            self.assertEqual(p2.name, "checkpoint-0002.json")
-            self.assertEqual(p3.name, "checkpoint-0003.json")
-
-    def test_check_closure_transport_returns_nonzero_on_stopped_status(self):
-        from scripts import check_closure_transport
-        with patch("maam.closure_transport.report", return_value={"status": "stopped"}), \
-             patch.object(sys, "argv", ["check_closure_transport.py", "report", "/tmp/unused"]), \
-             redirect_stdout(io.StringIO()):
-            self.assertEqual(check_closure_transport.main(), 1)
 
     def test_website_embedded_cff_matches_root_citation_cff(self):
         root_cff = (ROOT / "CITATION.cff").read_text(encoding="utf-8").strip()

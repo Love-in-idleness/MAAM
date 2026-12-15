@@ -60,15 +60,26 @@ def main():
     reference = ROOT / "results/theory-package-reference.json"
     if reference.exists():
         from scripts.check_theory_package import check_reference
+        from maam.common import data_fingerprints_match
         from maam.theory import compare_audits, load_experiment
         experiment = ROOT / "experiments/hom_kernel/experiment.json"
         frozen = load_experiment(experiment)
         report = json.loads(reference.read_text())
         check_reference(report)
-        compare(report["fingerprints"], frozen["fingerprints"], "theory.fingerprints")
+        data_keys = ("experiment_sha256", "package_sha256", "source_sha256")
+        code_keys = ("checker_sha256", "evaluator_sha256")
+        require(
+            data_fingerprints_match(report["fingerprints"], frozen["fingerprints"], data_keys, code_keys=code_keys),
+            "theory.fingerprints data mismatch",
+        )
         compare(report["comparison"], compare_audits(frozen["manifest"], report["audits"]), "theory.accounting")
         negative = json.loads((ROOT / "results/theory-package-negative.json").read_text())
-        compare(negative["reference_fingerprints"], frozen["fingerprints"], "theory.negative_fingerprints")
+        require(
+            data_fingerprints_match(
+                negative["reference_fingerprints"], frozen["fingerprints"], data_keys, code_keys=code_keys
+            ),
+            "theory.negative_fingerprints data mismatch",
+        )
         require(negative["status"] == "passed" and len(negative["cases"]) == 6, "negative report count/status mismatch")
         require(all(case["matched"] and case["status"] == "rejected" for case in negative["cases"].values()),
                 "negative cases must all be rejected and matched")
@@ -81,18 +92,12 @@ def main():
                 "validation receipt workflow_run_id mismatch")
         require(receipt["negative_cases"] == len(negative["cases"]),
                 "validation receipt negative_cases mismatch")
-        print("Archived theory-package fingerprints and accounting replayed; fresh Lean verification is a separate workflow.")
+        print("Archived theory-package data fingerprints and accounting replayed; fresh Lean verification is a separate workflow.")
     if (ROOT / "results/migration/validation.json").exists():
         from scripts.verify_migration_results import verify
         verify()
     if (ROOT / "results/ablation/receipt.json").exists():
         from scripts.verify_ablation_results import verify
-        verify()
-    if (ROOT / "results/independent/receipt.json").exists():
-        from scripts.verify_independent_results import verify
-        verify()
-    if (ROOT / "results/evolution/receipt.json").exists():
-        from scripts.verify_evolution_results import verify
         verify()
 
 

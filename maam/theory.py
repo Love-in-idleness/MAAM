@@ -6,7 +6,6 @@ or infer the mathematical value of candidates with no observed applications.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,53 +15,12 @@ import subprocess
 import tempfile
 import time
 
+from . import __version__
+from .common import CORE_AXIOMS, digest, inside, names, nonempty_string, read_object
 from .corpus import CorpusError
 
 VERSION = 1
-CORE_AXIOMS = ["propext", "Quot.sound", "Classical.choice"]
 CHECKER = Path(__file__).with_name("PackageCheck.lean")
-
-
-def digest(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def read_object(path: Path) -> dict:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise CorpusError(f"cannot read JSON object {path}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise CorpusError(f"expected a JSON object: {path}")
-    return data
-
-
-def nonempty_string(value, label):
-    if not isinstance(value, str) or not value:
-        raise CorpusError(f"{label} must be a nonempty string")
-    return value
-
-
-def names(value, label):
-    if not isinstance(value, list) or not value:
-        raise CorpusError(f"{label} must be a nonempty list of distinct names")
-    for name in value:
-        if not isinstance(name, str) or not all(p.isidentifier() for p in name.split(".")):
-            raise CorpusError(f"invalid name in {label}")
-    if len(set(value)) != len(value):
-        raise CorpusError(f"duplicate name in {label}")
-    return value
-
-
-def inside(root: Path, relative, label):
-    nonempty_string(relative, label)
-    if Path(relative).is_absolute():
-        raise CorpusError(f"{label} must be relative to the experiment directory")
-    root = Path(root).resolve()
-    path = (root / relative).resolve()
-    if not path.is_relative_to(root):
-        raise CorpusError(f"{label} leaves the experiment directory")
-    return path
 
 
 def load_experiment(path: str | Path) -> dict:

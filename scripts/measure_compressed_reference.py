@@ -12,35 +12,15 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from maam import CorpusError
-from maam import migration
-from maam.theory import compare_audits, digest, load_experiment, read_object
+from maam import CorpusError, common as maam_common
+from maam.common import canonical, digest, read_object, save_new
+from maam.compression import measure_sources
+from maam.theory import compare_audits, load_experiment
 from scripts.check_theory_package import check_reference
 
 # Pin trusted archive bytes; a self-consistent replacement audit is not evidence.
 ARCHIVED_REFERENCE_SHA256 = "bb21755c52a4353097bcb0db40e4a5dd97624de3ca835b8893fae33e7f9de860"
 ARCHIVED_RECEIPT_SHA256 = "98485684ec5404af589e21b86bdcb766ebd52055b8e51b3f2f58355ea803e5ef"
-
-
-def measure_sources(sources):
-    payload = migration.canonical({name: source.decode("utf-8") for name, source in sources.items()})
-    compressed = {}
-    for name, compress, decompress in (
-        ("zlib-9", lambda value: zlib.compress(value, level=9, wbits=15), zlib.decompress),
-        ("bzip2-9", lambda value: bz2.compress(value, compresslevel=9), bz2.decompress),
-    ):
-        encoded = compress(payload)
-        if decompress(encoded) != payload:
-            raise CorpusError(f"{name} failed the byte-exact round trip")
-        compressed[name] = {"bytes": len(encoded), "sha256": digest(encoded)}
-    return {
-        "modules": sorted(sources),
-        "source_utf8_bytes": sum(len(source) for source in sources.values()),
-        "serialized_utf8_bytes": len(payload),
-        "payload_sha256": digest(payload),
-        "compressed": compressed,
-        "roundtrip_verified": True,
-    }
 
 
 def build_report(root=ROOT):
@@ -124,7 +104,7 @@ def build_report(root=ROOT):
             "archived_reference_sha256": ARCHIVED_REFERENCE_SHA256,
             "archived_receipt_sha256": ARCHIVED_RECEIPT_SHA256,
             "measurement_script_sha256": digest(Path(__file__).read_bytes()),
-            "serializer_module_sha256": digest(Path(migration.__file__).read_bytes()),
+            "serializer_module_sha256": digest(Path(maam_common.__file__).read_bytes()),
         },
         "runtime": {
             "python_implementation": platform.python_implementation(),
@@ -148,7 +128,7 @@ def build_report(root=ROOT):
 
 
 def check_report(path, root=ROOT):
-    if migration.canonical(read_object(Path(path))) != migration.canonical(build_report(root)):
+    if canonical(read_object(Path(path))) != canonical(build_report(root)):
         raise CorpusError("compression report differs from current inputs, runtime or measurements")
 
 
@@ -164,7 +144,7 @@ def main(argv=None):
             print(json.dumps({"status": "reproduced", "report": str(args.check)}))
         else:
             report = build_report()
-            migration.save_new(args.output, report)
+            save_new(args.output, report)
             print(json.dumps({"status": report["status"], "output": str(args.output),
                               "net_zlib_bytes_saved": {
                                   scope: row["net_zlib_bytes_saved"] for scope, row in report["scopes"].items()

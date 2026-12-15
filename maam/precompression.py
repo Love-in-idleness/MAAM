@@ -3,33 +3,21 @@
 Each route supplies every target. Selection is exact over those finite routes
 only. Formal correctness and the search information boundary are external.
 """
-import bz2
-from pathlib import Path
-import zlib
+from __future__ import annotations
 
+from pathlib import Path
+
+from . import __version__
 from .attribution import portfolio_attribution
+from .common import digest, inside, names, nonempty_string, read_object
+from .compression import measure_sources_flat as measure_sources
 from .corpus import CorpusError
-from .migration import canonical
-from .theory import digest, inside, names, nonempty_string, read_object
 
 METRICS = ("source_utf8_bytes", "zlib_9_bytes", "bzip2_9_bytes")
 STAGES = ("historical", "prepared", "control", "treatment")
 
 
-def measure_sources(sources):
-    """Match the immutable archived reference's joint encoding and round trips."""
-    payload = canonical({name: source.decode("utf-8") for name, source in sources.items()})
-    compressed = zlib.compress(payload, level=9, wbits=15)
-    diagnostic = bz2.compress(payload, compresslevel=9)
-    if zlib.decompress(compressed) != payload or bz2.decompress(diagnostic) != payload:
-        raise CorpusError("joint source encoding failed a byte-exact round trip")
-    return {"source_utf8_bytes": sum(map(len, sources.values())),
-            "serialized_utf8_bytes": len(payload),
-            "zlib_9_bytes": len(compressed), "bzip2_9_bytes": len(diagnostic),
-            "payload_sha256": digest(payload), "roundtrip_verified": True}
-
-
-def load_study(path):
+def load_study(path: str | Path) -> dict:
     path = Path(path).resolve()
     data = read_object(path)
     if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
@@ -92,15 +80,18 @@ def load_study(path):
         raise CorpusError("source table contains unused modules")
     if not any(r["stage"] == "historical" for r in routes):
         raise CorpusError("a historical incumbent is required")
-    return {"manifest": data, "blobs": blobs,
-            "fingerprints": {"study_sha256": digest(path.read_bytes()),
-                "source_sha256": hashes,
-                "evaluator_sha256": digest(Path(__file__).read_bytes()),
-                "attribution_sha256": digest(Path(__file__).with_name("attribution.py").read_bytes()),
-                "serialization_sha256": digest(Path(__file__).with_name("migration.py").read_bytes())}}
+    return {
+        "manifest": data,
+        "blobs": blobs,
+        "fingerprints": {
+            "study_sha256": digest(path.read_bytes()),
+            "source_sha256": hashes,
+            "tool_version": __version__,
+        },
+    }
 
 
-def compare_study(path):
+def compare_study(path: str | Path) -> dict:
     frozen = load_study(path)
     data, blobs = frozen["manifest"], frozen["blobs"]
     package = set(data["candidate"]["modules"])
@@ -112,21 +103,32 @@ def compare_study(path):
         if modules & package:
             modules |= package
         measures = {}
-        for mode, charged in (("complete", modules), ("mandatory", modules | package),
-                              ("installed", modules - package)):
-            measures[mode] = {"charged_modules": sorted(charged),
-                **measure_sources({m: blobs[m] for m in charged})}
+        for mode, charged in (
+            ("complete", modules),
+            ("mandatory", modules | package),
+            ("installed", modules - package),
+        ):
+            measures[mode] = {
+                "charged_modules": sorted(charged),
+                **measure_sources({m: blobs[m] for m in charged}),
+            }
         measured.append({"id": route["id"], "stage": route["stage"], "costs": measures})
-    available = {"historical": {"historical"}, "prepared": {"historical", "prepared"},
-                 "control": {"historical", "prepared", "control"},
-                 "treatment": {"historical", "prepared", "treatment"}}
+    available = {
+        "historical": {"historical"},
+        "prepared": {"historical", "prepared"},
+        "control": {"historical", "prepared", "control"},
+        "treatment": {"historical", "prepared", "treatment"},
+    }
 
     def select(stage, metric, mode="complete"):
         eligible = [r for r in measured if r["stage"] in available[stage]]
         best = min(eligible, key=lambda r: (r["costs"][mode][metric], r["id"]))
-        return {"route_id": best["id"], "cost": best["costs"][mode][metric],
-                "charged_modules": best["costs"][mode]["charged_modules"],
-                "payload_sha256": best["costs"][mode]["payload_sha256"]}
+        return {
+            "route_id": best["id"],
+            "cost": best["costs"][mode][metric],
+            "charged_modules": best["costs"][mode]["charged_modules"],
+            "payload_sha256": best["costs"][mode]["payload_sha256"],
+        }
 
     metrics = {}
     for metric in METRICS:
@@ -134,25 +136,46 @@ def compare_study(path):
         costs = {s: r["cost"] for s, r in selected.items()}
         required = select("treatment", metric, "mandatory")
         installed = select("treatment", metric, "installed")
-        metrics[metric] = {"optional_adoption": {"selected": selected,
-                "attribution": portfolio_attribution(**costs, unit=metric)},
-            "mandatory_adoption": {"selected": required,
-                "attribution": portfolio_attribution(**{**costs, "treatment": required["cost"]},
-                                                     unit=metric, retain_prepared=False)},
-            "installed_reuse": {"selected": installed,
+        metrics[metric] = {
+            "optional_adoption": {
+                "selected": selected,
+                "attribution": portfolio_attribution(**costs, unit=metric),
+            },
+            "mandatory_adoption": {
+                "selected": required,
+                "attribution": portfolio_attribution(
+                    **{**costs, "treatment": required["cost"]}, unit=metric, retain_prepared=False
+                ),
+            },
+            "installed_reuse": {
+                "selected": installed,
                 "control_cost": costs["control"],
                 "marginal_cost_difference": costs["control"] - installed["cost"],
-                "background": "candidate already installed and paid for outside this decision"}}
-    return {"schema_version": 1, "status": "measured_source_portfolios",
-            "study_id": data["study_id"], "candidate": data["candidate"],
-            "targets": data["targets"], "background_modules": data["background_modules"],
-            "fingerprints": frozen["fingerprints"], "routes": measured, "metrics": metrics,
-            "formal_verification": "not_run_by_source_measurer",
-            "goal_coverage": "declared_by_manifest; requires independent formal verification",
-            "search_executed": False, "information_separation_established": False,
-            "baseline_search_complete": False, "package_attribution_ready": False,
-            "causal_effect_established": False, "global_minimum_established": False,
-            "selection_scope": "exact over supplied complete routes for each metric and mode",
-            "accounting_scope": "new source modules jointly encoded once per route; "
-                "common background bytes excluded, import lines retained; dependencies and "
-                "automation must be listed by the caller and audited externally"}
+                "background": "candidate already installed and paid for outside this decision",
+            },
+        }
+    return {
+        "schema_version": 1,
+        "status": "measured_source_portfolios",
+        "study_id": data["study_id"],
+        "candidate": data["candidate"],
+        "targets": data["targets"],
+        "background_modules": data["background_modules"],
+        "fingerprints": frozen["fingerprints"],
+        "routes": measured,
+        "metrics": metrics,
+        "formal_verification": "not_run_by_source_measurer",
+        "goal_coverage": "declared_by_manifest; requires independent formal verification",
+        "search_executed": False,
+        "information_separation_established": False,
+        "baseline_search_complete": False,
+        "package_attribution_ready": False,
+        "causal_effect_established": False,
+        "global_minimum_established": False,
+        "selection_scope": "exact over supplied complete routes for each metric and mode",
+        "accounting_scope": (
+            "new source modules jointly encoded once per route; "
+            "common background bytes excluded, import lines retained; dependencies and "
+            "automation must be listed by the caller and audited externally"
+        ),
+    }

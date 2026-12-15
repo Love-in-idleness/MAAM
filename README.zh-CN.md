@@ -18,6 +18,7 @@ python -m maam rank --corpus examples/toy_corpus.json --format text
 ## 文档导航
 
 ### 研究目标与计划
+- [项目架构与多管道解耦说明](docs/ARCHITECTURE.zh-CN.md) — 四管道职责划分、`maam/` 四层无倒挂依赖、数据指纹溯源策略与 `v0.1.0` 归档边界。
 - [工具复用与整包压缩目标](docs/REUSE_COMPRESSION_OBJECTIVE.zh-CN.md) — 当前阶段主问题、完整成本口径、选证规则与停止条件。
 - [研究计划与进度](docs/RESEARCH_PLAN.zh-CN.md) — 里程碑（M0–M4）、已观测实验证据与未完成的研究问题。
 

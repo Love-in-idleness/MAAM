@@ -23,6 +23,8 @@ import shutil
 import subprocess
 import tempfile
 
+from . import __version__
+from .common import CORE_AXIOMS, canonical, digest, inside, nonempty_string, read_object
 from .compression import measure_sources
 from .corpus import CorpusError
 from .lake_project import (
@@ -36,8 +38,6 @@ from .lake_project import (
     scan_lean_modules,
     toolchain_sysroot,
 )
-from .migration import canonical
-from .theory import CORE_AXIOMS, digest, inside, nonempty_string, read_object
 
 EXTERNAL_AUDITOR = Path(__file__).with_name("ExternalAudit.lean")
 COHORT_SCHEMA_VERSION = 1
@@ -832,10 +832,7 @@ def evaluate_cohort(
         "comparison_kind": "controlled_baseline_vs_shared_package" if controlled_comparison else "observational_reuse_ledger",
         "fingerprints": {
             "cohort_manifest_sha256": loaded["manifest_sha256"],
-            "evaluator_sha256": digest(Path(__file__).read_bytes()),
-            "lake_adapter_sha256": digest(Path(__file__).with_name("lake_project.py").read_bytes()),
-            "compression_sha256": digest(Path(__file__).with_name("compression.py").read_bytes()),
-            "external_auditor_sha256": digest(EXTERNAL_AUDITOR.read_bytes()),
+            "tool_version": __version__,
         },
         "toolchains": {
             "observed": sorted(toolchains_observed),

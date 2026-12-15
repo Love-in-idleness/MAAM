@@ -228,8 +228,8 @@ def main(argv=None):
                 raise CorpusError(f"{args.lean} is not installed; install the study's pinned Lean toolchain first")
             report = run_study(args.study, args.workdir, lean=args.lean, workers=args.workers)
         elif args.command.startswith("migration-"):
+            from .common import read_object
             from .migration import start_session, task_request, submit_attempt, session_report, compare_sessions
-            from .theory import read_object
             if args.command == "migration-start":
                 report = start_session(args.suite, args.session, condition=args.condition,
                                        solver_id=args.solver_id, mode=args.mode)
