@@ -27,15 +27,10 @@ from maam import (
     ProofSystem,
     ablation,
     attribution,
-    baseline_execution,
-    baseline_methods,
-    baseline_search,
     cli,
     deepseek,
     evolution,
     generation,
-    grouped_methods,
-    grouped_search,
     independent,
     index as maam_index,
     lean as maam_lean,
@@ -43,7 +38,6 @@ from maam import (
     method_use,
     migration,
     precompression,
-    proof_refactor,
     theory,
     transfer,
 )
@@ -561,98 +555,7 @@ class NetworkGenerationAndMethodRegressionTests(unittest.TestCase):
                 )
 
 
-class SearchAndRefactorRegressionTests(unittest.TestCase):
-    def test_baseline_search_oversized_proof_does_not_write_issued_and_locked_source_does_not_corrupt_exec(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            seed = root / "seed"
-            start_session(ROOT / "experiments/metered_transfer_v1/suite.json", seed,
-                          condition="baseline", solver_id="fixture")
-            req = task_request(seed, "d01")
-            fake_verify = {"status": "verified", "trace": [], "audit": {
-                "targets": [{"name": "Submission.solve", "expected": req["task"]["goal"],
-                             "goal_preserved": True, "proof_expr_nodes": 50}],
-                "sources": [{"module": "Proof", "source_tokens": 100}],
-            }}
-            with patch("maam.migration.verify_attempt", return_value=fake_verify):
-                submit_attempt(seed, {"task_id": "d01", "request_sha256": req["request_sha256"],
-                                      "proof": "by trivial", "bridge": "fixture"})
-            inv = root / "inv.json"
-            inv.write_text(json.dumps(inventory_baseline([seed], ["d01"])))
-            policy = {"schema_version": 1, "evidence_mode": "supplied_local", "max_sweeps": 1, "stable_sweeps": 1,
-                      "methods": [{"name": k, "instructions": v} for k, v in baseline_methods.METHODS.items()]}
-            search_dir = root / "search"
-            baseline_search.prepare_search(inv, policy, search_dir)
-
-            # Oversize proof rejected before touching issued.jsonl.
-            next_req = baseline_search.next_request(search_dir)
-            before_journal = (search_dir / "issued.jsonl").read_bytes()
-            with self.assertRaisesRegex(CorpusError, "response-size"):
-                baseline_search.submit(search_dir, {
-                    "action": "candidate", "request_sha256": next_req["request_sha256"],
-                    "proof": "x" * 40000, "bridge": "too big",
-                })
-            self.assertEqual((search_dir / "issued.jsonl").read_bytes(), before_journal)
-
-            # Locked search directory rejects baseline_execution before touching outer issued.jsonl.
-            exec_dir = root / "exec"
-            baseline_execution.prepare_execution(search_dir, exec_dir)
-            exec_journal_before = (exec_dir / "issued.jsonl").read_bytes()
-            (search_dir / "controller.lock").write_text("99999")
-            try:
-                with self.assertRaisesRegex(CorpusError, "locked"):
-                    baseline_execution.execute_next(exec_dir)
-                self.assertEqual((exec_dir / "issued.jsonl").read_bytes(), exec_journal_before)
-            finally:
-                (search_dir / "controller.lock").unlink()
-
-    def test_grouped_search_rejects_unauthorized_inner_attempts_and_invalid_phase(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / "group"
-            fake_verify = {"status": "verified", "trace": [], "audit": {
-                "targets": [{"name": "Submission.solve", "expected": "GroupGoal.goal",
-                             "goal_preserved": True, "proof_expr_nodes": 10}],
-                "sources": [{"module": "Proof", "source_tokens": 50}],
-            }}
-            with patch("maam.migration.verify_attempt", return_value=fake_verify):
-                grouped_search.start(ROOT / "experiments/grouped_search_v1/plan.json", root, solver_id="fixture")
-                with self.assertRaisesRegex(CorpusError, "invalid grouped search phase"):
-                    grouped_search.submit(root, "historical", {"action": "retain", "request_sha256": "0", "reason": "x"})
-                with self.assertRaisesRegex(CorpusError, "invalid grouped search phase"):
-                    grouped_methods.run(root, "bogus")
-                # Directly inject an unauthorized attempt into control before freeze.
-                inner_req = task_request(root / "control", "group")
-                submit_attempt(root / "control", {
-                    "task_id": "group", "request_sha256": inner_req["request_sha256"],
-                    "proof": "by trivial", "bridge": "bypass",
-                })
-            with self.assertRaisesRegex(CorpusError, "preceded preparation freeze|no outer grouped submission"):
-                grouped_search.report(root)
-
-    def test_grouped_search_retry_same_candidate_after_pre_reservation_failure(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / "group"
-            fake_verify = {"status": "verified", "trace": [], "audit": {
-                "targets": [{"name": "Submission.solve", "expected": "GroupGoal.goal",
-                             "goal_preserved": True, "proof_expr_nodes": 10}],
-                "sources": [{"module": "Proof", "source_tokens": 50}],
-            }}
-            with patch("maam.migration.verify_attempt", return_value=fake_verify):
-                grouped_search.start(ROOT / "experiments/grouped_search_v1/plan.json", root, solver_id="fixture")
-                req1 = grouped_search.request(root, "preparation")
-                cand1 = {"action": "candidate", "request_sha256": req1["request_sha256"],
-                         "helpers": "", "proofs": {"one": "by trivial", "two": "by trivial"}, "bridge": "retry"}
-                with patch("maam.grouped_search.submit_attempt", side_effect=OSError("transient error")):
-                    with self.assertRaises(OSError):
-                        grouped_search.submit(root, "preparation", cand1)
-                req2 = grouped_search.request(root, "preparation")
-                cand2 = {**cand1, "request_sha256": req2["request_sha256"]}
-                res2 = grouped_search.submit(root, "preparation", cand2)
-                self.assertEqual(res2["status"], "verified")
-                rep = grouped_search.report(root)
-                self.assertEqual([o["status"] for o in rep["stages"]["preparation"]["outcomes"]],
-                                 ["interrupted", "verified"])
-
+class IndependentAndEvolutionRegressionTests(unittest.TestCase):
     def test_independent_live_summarize_enforces_evaluator_fingerprints_and_evolution_noncanonical_suite(self):
         with tempfile.TemporaryDirectory() as temp:
             run, workers = Path(temp) / "run", Path(temp) / "workers"
@@ -686,17 +589,6 @@ class SearchAndRefactorRegressionTests(unittest.TestCase):
             erun, eworkers = Path(temp) / "erun", Path(temp) / "eworkers"
             evolution.prepare(sp, erun, eworkers, ROOT / "skills/evaluate-theory-package", "b" * 40)
             evolution.run_record(erun)
-
-    def test_proof_refactor_preserves_deep_indentation(self):
-        term = "by\n  ·\n    have h : True := by\n      exact True.intro\n    exact h"
-        raw = term.encode()
-        site = {
-            "name": "h", "type": "True", "term": "by\nexact True.intro", "live": True,
-            "start": raw.index(b"have h"), "stop": raw.index(b"\n    exact h"),
-            "in_body": True, "users": [],
-        }
-        compacted = proof_refactor.compact_local(term, [site])
-        self.assertIn("    have h : True := by\n      exact True.intro", compacted)
 
 
 class ScriptAndWebsiteRegressionTests(unittest.TestCase):
@@ -788,19 +680,6 @@ class ScriptAndWebsiteRegressionTests(unittest.TestCase):
             p3 = checkpoint_evolution.checkpoint(root, ckpts, "three")
             self.assertEqual(p2.name, "checkpoint-0002.json")
             self.assertEqual(p3.name, "checkpoint-0003.json")
-
-    def test_control_model_baseline_rejects_oversized_candidate(self):
-        from scripts import control_model_baseline as cmb
-        raw = json.dumps({
-            "id": "r", "model": cmb.MODEL, "status": "completed",
-            "output": [{"type": "message", "content": [{"type": "output_text",
-                       "text": json.dumps({"action": "candidate", "proof": "x" * 50000, "reason": "r"})}]}],
-            "usage": {"input_tokens": 10, "output_tokens": 10, "total_tokens": 20},
-        }).encode()
-        req = {"request_sha256": "abc", "inner_request": {"budget": {"max_proof_bytes": 1024}}}
-        sub, err = cmb._decision(raw, req)
-        self.assertIsNone(sub)
-        self.assertEqual(err, "proof_byte_limit")
 
     def test_check_closure_transport_returns_nonzero_on_stopped_status(self):
         from scripts import check_closure_transport

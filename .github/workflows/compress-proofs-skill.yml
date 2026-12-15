@@ -1,0 +1,49 @@
+name: Compress Lean Proofs Skill
+on:
+  push:
+    paths:
+      - 'skills/compress-lean-proofs/**'
+      - '.agents/skills.json'
+      - 'tests/test_compress_proofs_skill.py'
+      - '.github/workflows/compress-proofs-skill.yml'
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  unit-and-lean-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run standalone skill unit tests
+        run: python -m unittest discover -s tests -p test_compress_proofs_skill.py -v
+      - name: Install Lean 4.24.0 for benchmark replay
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.24.0
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/lean" --version
+      - name: Run end-to-end compression skill and handoff to MAAM precompression
+        run: |
+          python skills/compress-lean-proofs/scripts/compress_pipeline.py run \
+            --maam-suite experiments/hom_kernel_evolution/suite-v2.json \
+            --archive-bundle results/evolution/baseline.json \
+            --workdir "$RUNNER_TEMP/compress-v2" \
+            --mode compact
+          python skills/compress-lean-proofs/scripts/compress_pipeline.py export-study \
+            --receipt "$RUNNER_TEMP/compress-v2/compression-receipt.json" \
+            --output-dir "$RUNNER_TEMP/compress-v2-study"
+          python -m maam precompression \
+            --study "$RUNNER_TEMP/compress-v2-study/study.json" \
+            --output "$RUNNER_TEMP/compress-v2-metrics.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compress-lean-proofs-skill
+          path: |
+            ${{ runner.temp }}/compress-v2/compression-receipt.json
+            ${{ runner.temp }}/compress-v2/challenge.json
+            ${{ runner.temp }}/compress-v2-metrics.json

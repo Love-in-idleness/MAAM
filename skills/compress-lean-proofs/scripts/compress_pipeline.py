@@ -1,0 +1,883 @@
+#!/usr/bin/env python3
+"""Composable CLI orchestrator for the standalone compress-lean-proofs skill.
+
+Subcommands:
+  scan          Freeze baseline Challenge signatures & surface Tier 1-3 opportunities.
+  run           Execute automated Tier 0 -> Tier 1 -> Tier 2 compression & verification.
+  verify        Verify manually/Agent-edited Lean files against a frozen Challenge file.
+  export-study  Export verified before/after routes as a read-only study.json for MAAM.
+
+Zero dependency on `maam`. Soundness is guaranteed solely by Lean kernel checking.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+from pathlib import Path
+import sys
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from _common import (
+    CompressionError,
+    SKILL_NAME,
+    SKILL_VERSION,
+    format_imports,
+    measure_payload,
+    module_to_relpath,
+    read_json,
+    resolve_lean,
+    safe_inside,
+    scan_imports,
+    sha256_bytes,
+    strategy_hints_for_version,
+    write_json,
+)
+from extract_shared import apply_shared, shared_candidates, verify_shared_reachability
+from local_rewrites import apply_all_local_patterns, compact_local, line_indent, splice_bytes
+from scan_sites import load_project_sources, scan_portfolio
+from tree_shake import (
+    candidate_redundant_imports,
+    dead_declarations_by_module,
+    prune_dead_declarations,
+    remove_import_line,
+)
+from verify_portfolio import verify_modules
+
+SHARED_MODULE_DEFAULT = "CompressedShared"
+
+
+def _select_key(route: dict, mode: str):
+    m = route["metrics"]
+    if mode == "fast":
+        return (m["compile_seconds"], m["source_tokens"], m["source_utf8_bytes"])
+    if mode == "modular":
+        # Prefer verified cross-target shared routes when they do not bloat tokens vs baseline.
+        has_shared = 0 if route.get("verified_shared_reused") else 1
+        return (has_shared, m["source_tokens"], m["expr_nodes"], m["source_utf8_bytes"])
+    # Default: compact
+    return (m["source_tokens"], m["source_utf8_bytes"], m["expr_nodes"])
+
+
+def _append_import(source_text: str, module_name: str) -> str:
+    if module_name in scan_imports(source_text):
+        return source_text
+    lines = source_text.splitlines(keepends=True)
+    insert_at = 0
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith(("import ", "public import ")):
+            insert_at = idx + 1
+        elif stripped and not stripped.startswith("--"):
+            break
+    lines.insert(insert_at, f"import {module_name}\n")
+    return "".join(lines)
+
+
+def _save_sources_snapshot(sources: dict[str, bytes], dest_dir: Path, modules: list[str]) -> dict[str, dict]:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    manifest: dict[str, dict] = {}
+    for mod in modules:
+        rel = module_to_relpath(mod)
+        out = dest_dir / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(sources[mod])
+        manifest[mod] = {"path": rel.as_posix(), "sha256": sha256_bytes(sources[mod])}
+    return manifest
+
+
+def _load_maam_suite_and_archive(suite_path: Path, archive_path: Path, condition: str = "baseline") -> dict:
+    """Read a frozen MAAM suite + archive JSON bundle as plain JSON without importing maam."""
+    suite_file = suite_path.resolve()
+    suite_dir = suite_file.parent
+    suite = read_json(suite_file)
+    archive = read_json(archive_path)
+
+    files_map = archive.get("files")
+    if not isinstance(files_map, dict):
+        raise CompressionError("archive bundle missing 'files' map")
+
+    def decode_bundle_file(rel: str) -> bytes:
+        entry = files_map.get(rel)
+        if isinstance(entry, str):
+            return entry.encode("utf-8")
+        if isinstance(entry, dict) and "content_b64" in entry:
+            return base64.b64decode(entry["content_b64"].encode("ascii"))
+        raise CompressionError(f"missing archived file: {rel}")
+
+    base_mods = list(suite["base"]["modules"])
+    tasks = list(suite["tasks"])
+    pkg_mods: list[str] = []
+    if suite.get("package"):
+        pkg = read_json(safe_inside(suite_dir, suite["package"]))
+        pkg_mods = list(pkg.get("modules", []))
+
+    background_sources: dict[str, bytes] = {}
+    for mod in base_mods + [t["module"] for t in tasks]:
+        desc = suite["sources"][mod]
+        background_sources[mod] = safe_inside(suite_dir, desc["path"]).read_bytes()
+    package_sources: dict[str, bytes] = {}
+    for mod in pkg_mods:
+        desc = suite["sources"][mod]
+        package_sources[mod] = safe_inside(suite_dir, desc["path"]).read_bytes()
+
+    # Select shortest verified attempt per task from archived session attempts.
+    proof_terms: dict[str, str] = {}
+    for task in tasks:
+        tid = task["id"]
+        best_tokens = None
+        best_term = None
+        prefix = f"attempts/{tid}/"
+        attempt_nums = sorted(
+            {
+                rel[len(prefix) :].split("/", 1)[0]
+                for rel in files_map
+                if rel.startswith(prefix) and rel.endswith("/result.json")
+            }
+        )
+        for num in attempt_nums:
+            res = json.loads(decode_bundle_file(f"{prefix}{num}/result.json").decode("utf-8"))
+            if res.get("status") != "verified":
+                continue
+            audit = res.get("audit") or {}
+            src_rows = audit.get("sources") or []
+            tokens = sum(r.get("source_tokens", 0) for r in src_rows if r.get("module") == "Proof")
+            sub = json.loads(decode_bundle_file(f"{prefix}{num}/submission.json").decode("utf-8"))
+            if best_tokens is None or tokens < best_tokens:
+                best_tokens = tokens
+                best_term = sub["proof"]
+        if best_term is None:
+            raise CompressionError(f"no verified archived proof found for task {tid} in {archive_path}")
+        proof_terms[tid] = best_term
+
+    def wrap_term(task: dict, term: str, *, extra_imports: list[str] = ()) -> bytes:
+        imps = list(dict.fromkeys([*base_mods, task["module"], *extra_imports]))
+        return (
+            format_imports(imps)
+            + f"\nnamespace Submission\ntheorem solve_{task['id']} : {task['goal']} :=\n{term}\nend Submission\n"
+        ).encode("utf-8")
+
+    extra = pkg_mods if condition == "treatment" else []
+    proof_sources = {
+        f"CompressedProofs.{t['id']}": wrap_term(t, proof_terms[t["id"]], extra_imports=extra)
+        for t in tasks
+    }
+    all_sources = {**background_sources, **(package_sources if condition == "treatment" else {}), **proof_sources}
+    targets = [
+        {"name": f"Submission.solve_{t['id']}", "expectedConst": t["goal"], "task_id": t["id"]}
+        for t in tasks
+    ]
+    return {
+        "suite_id": suite.get("suite_id", suite_file.stem),
+        "lean_version": suite.get("lean_version"),
+        "base_modules": base_mods,
+        "task_modules": [t["module"] for t in tasks],
+        "background_modules": list(dict.fromkeys([*base_mods, *[t["module"] for t in tasks]])),
+        "package_modules": pkg_mods,
+        "package_sources": package_sources,
+        "proof_modules": [f"CompressedProofs.{t['id']}" for t in tasks],
+        "sources": all_sources,
+        "targets": targets,
+        "tasks": tasks,
+        "proof_terms": proof_terms,
+        "allowed_module_prefixes": ["Init", *all_sources.keys(), SHARED_MODULE_DEFAULT, *pkg_mods],
+    }
+
+
+def run_compression(
+    sources: dict[str, bytes],
+    *,
+    audited_modules: list[str],
+    targets: list[dict],
+    workdir: Path,
+    background_modules: list[str] | None = None,
+    lean: str | None = None,
+    project_root: Path | None = None,
+    mode: str = "compact",
+    max_shared: int = 2,
+    try_exact_reproof: bool = True,
+    allowed_module_prefixes: list[str] | None = None,
+    declared_assumption_axioms: list[str] | None = None,
+    declared_assumption_prefixes: list[str] | None = None,
+    shared_module: str = SHARED_MODULE_DEFAULT,
+    study_id: str = "compressed-proof-portfolio",
+) -> dict:
+    """Execute Tier 0 -> Tier 1 -> Tier 2 automated proof compression with full audit trail."""
+    work = Path(workdir).resolve()
+    work.mkdir(parents=True, exist_ok=False)
+    bg_modules = list(dict.fromkeys(background_modules or []))
+    bg_set = set(bg_modules)
+    _, lean_info = resolve_lean(lean, project_root=project_root)
+
+    attempts: dict[str, dict] = {}
+    verified_routes: dict[str, dict] = {}
+    route_sources: dict[str, dict[str, bytes]] = {}
+    route_audited: dict[str, list[str]] = {}
+    challenge_targets: list[dict] = list(targets)
+
+    def check_candidate(
+        label: str,
+        cand_sources: dict[str, bytes],
+        cand_audited: list[str],
+        *,
+        inspect: bool = False,
+        stage: str = "prepared",
+        extra_meta: dict | None = None,
+    ) -> dict:
+        prefixes = allowed_module_prefixes
+        if prefixes is not None:
+            prefixes = list(dict.fromkeys([*prefixes, *cand_sources.keys()]))
+        res = verify_modules(
+            cand_sources,
+            audited_modules=cand_audited,
+            targets=challenge_targets,
+            artifact_dir=work / "attempts" / label,
+            lean=lean,
+            project_root=project_root,
+            allowed_module_prefixes=prefixes,
+            declared_assumption_axioms=declared_assumption_axioms,
+            declared_assumption_prefixes=declared_assumption_prefixes,
+            inspect_sites=inspect,
+        )
+        summary = {
+            "label": label,
+            "stage": stage,
+            "status": res["status"],
+            "audited_modules": list(cand_audited),
+            "metrics": res.get("metrics"),
+            "failure": res.get("failure"),
+            "diagnostics": res.get("diagnostics"),
+            **(extra_meta or {}),
+        }
+        attempts[label] = summary
+        if res["status"] == "verified":
+            verified_routes[label] = {**res, "stage": stage, **(extra_meta or {})}
+            route_sources[label] = dict(cand_sources)
+            route_audited[label] = list(cand_audited)
+        return res
+
+    # ---- Tier 0: Baseline verification and Challenge freeze ----
+    baseline = check_candidate("baseline", sources, audited_modules, inspect=True, stage="historical")
+    if baseline["status"] != "verified":
+        receipt = {
+            "schema_version": 1,
+            "skill": SKILL_NAME,
+            "skill_version": SKILL_VERSION,
+            "study_id": study_id,
+            "status": "baseline_verification_failed",
+            "failure": baseline.get("failure"),
+            "lean": {k: v for k, v in lean_info.items() if k != "env_override"},
+            "attempts": attempts,
+        }
+        write_json(work / "compression-receipt.json", receipt)
+        raise CompressionError(f"baseline verification failed: {baseline.get('failure')}")
+
+    # Lock Challenge targets to exact kernel type_key and level_params observed on baseline.
+    challenge_targets = [
+        {
+            "name": t["name"],
+            "expectedConst": t.get("expected_const"),
+            "expectedTypeKey": t["type_key"],
+            "expectedLevelParams": t["level_params"],
+        }
+        for t in baseline["audit"]["targets"]
+    ]
+    challenge_doc = {
+        "schema_version": 1,
+        "skill": SKILL_NAME,
+        "study_id": study_id,
+        "lean_version": lean_info["version"],
+        "background_modules": bg_modules,
+        "audited_modules": list(audited_modules),
+        "targets": challenge_targets,
+        "allowed_module_prefixes": allowed_module_prefixes or [],
+        "declared_assumption_axioms": declared_assumption_axioms or [],
+        "declared_assumption_prefixes": declared_assumption_prefixes or [],
+    }
+    write_json(work / "challenge.json", challenge_doc)
+
+    current_label = "baseline"
+    current_res = baseline
+    current_sources = dict(sources)
+    current_audited = list(audited_modules)
+
+    # ---- Tier 1A: Dead declaration tree-shaking ----
+    target_names = {t["name"] for t in baseline["audit"]["targets"]}
+    dead_by_mod = dead_declarations_by_module(
+        current_res["audit"]["declarations"],
+        protected_modules=bg_set,
+        protected_names=target_names,
+    )
+    if dead_by_mod:
+        shaken = dict(current_sources)
+        pruned_log: list[dict] = []
+        for mod, dead_list in dead_by_mod.items():
+            updated_text, removed = prune_dead_declarations(shaken[mod].decode("utf-8"), dead_list)
+            if removed:
+                shaken[mod] = updated_text.encode("utf-8")
+                pruned_log.extend(removed)
+        if pruned_log and shaken != current_sources:
+            res = check_candidate(
+                "tier1-tree-shake",
+                shaken,
+                current_audited,
+                inspect=True,
+                extra_meta={"pruned_declarations": pruned_log},
+            )
+            if res["status"] == "verified" and _select_key(res, mode) <= _select_key(current_res, mode):
+                current_label, current_res, current_sources = "tier1-tree-shake", res, shaken
+
+    # ---- Tier 1B: Redundant import minimization ----
+    mod_decls: dict[str, set[str]] = {}
+    for decl in current_res["audit"]["declarations"]:
+        mod_decls.setdefault(decl["module"], set()).add(decl["name"])
+    trimmed_sources = dict(current_sources)
+    dropped_imports: list[dict] = []
+    import_try_idx = 0
+    for mod in current_audited:
+        if mod in bg_set:
+            continue
+        cands = candidate_redundant_imports(
+            trimmed_sources[mod].decode("utf-8"),
+            module_name=mod,
+            declarations=current_res["audit"]["declarations"],
+            module_decl_map=mod_decls,
+        )
+        for imp in cands:
+            proposal_text, removed = remove_import_line(trimmed_sources[mod].decode("utf-8"), imp)
+            if not removed:
+                continue
+            trial = {**trimmed_sources, mod: proposal_text.encode("utf-8")}
+            import_try_idx += 1
+            lbl = f"tier1-drop-import-{import_try_idx}"
+            res = check_candidate(
+                lbl,
+                trial,
+                current_audited,
+                inspect=True,
+                extra_meta={"dropped_import": {"module": mod, "import": imp}},
+            )
+            if res["status"] == "verified":
+                trimmed_sources = trial
+                dropped_imports.append({"module": mod, "import": imp})
+                if _select_key(res, mode) <= _select_key(current_res, mode):
+                    current_label, current_res, current_sources = lbl, res, dict(trimmed_sources)
+
+    # ---- Tier 1C: Local have compaction + dead have pruning + deterministic tactic patterns ----
+    # Group targets per module so non-overlapping edits per module are applied cleanly.
+    targets_by_mod: dict[str, list[str]] = {}
+    for t in current_res["audit"]["targets"]:
+        if t["module"] in current_audited:
+            targets_by_mod.setdefault(t["module"], []).append(t["name"])
+
+    local_sources = dict(current_sources)
+    local_ops_log: dict[str, list[dict]] = {}
+    for mod in current_audited:
+        if mod in bg_set:
+            continue
+        text = local_sources[mod].decode("utf-8")
+        mod_sites: list[dict] = []
+        for tname in targets_by_mod.get(mod, ()):
+            mod_sites.extend(current_res.get("sites", {}).get(tname, ()))
+        compacted, ops = compact_local(text, mod_sites)
+        patterned, pat_ops = apply_all_local_patterns(compacted)
+        if ops or pat_ops:
+            local_sources[mod] = patterned.encode("utf-8")
+            local_ops_log[mod] = [*ops, *pat_ops]
+
+    if local_sources != current_sources:
+        res = check_candidate(
+            "tier1-local",
+            local_sources,
+            current_audited,
+            inspect=True,
+            extra_meta={"local_ops": local_ops_log},
+        )
+        if res["status"] == "verified":
+            # Retain module-wise shorter proof under primary token count (prevents one regression blocking others).
+            retained = dict(current_sources)
+            for mod in current_audited:
+                old_tok = current_res["metrics"]["by_module"][mod]["source_tokens"]
+                new_tok = res["metrics"]["by_module"][mod]["source_tokens"]
+                if new_tok < old_tok:
+                    retained[mod] = local_sources[mod]
+            if retained not in (current_sources, local_sources):
+                merged = check_candidate(
+                    "tier1-local-retained",
+                    retained,
+                    current_audited,
+                    inspect=True,
+                    extra_meta={"selection": "per_module_strict_shorter_tokens"},
+                )
+                if merged["status"] == "verified" and _select_key(merged, mode) < _select_key(res, mode):
+                    res = merged
+                    local_sources = retained
+                    local_lbl = "tier1-local-retained"
+                else:
+                    local_lbl = "tier1-local"
+            else:
+                local_lbl = "tier1-local"
+            if _select_key(res, mode) <= _select_key(current_res, mode):
+                current_label, current_res, current_sources = local_lbl, res, dict(local_sources)
+
+    # ---- Tier 2: Cross-module shared lemma extraction ----
+    # Only operate on modules with a 1:1 target mapping (clean byte spans) for safe multi-module factoring.
+    single_target_mods = {
+        mod: tnames[0]
+        for mod, tnames in targets_by_mod.items()
+        if len(tnames) == 1 and mod not in bg_set
+    }
+    if len(single_target_mods) >= 2 and max_shared > 0:
+        mod_texts = {mod: current_sources[mod].decode("utf-8") for mod in single_target_mods}
+        mod_sites = {
+            mod: current_res.get("sites", {}).get(tname, [])
+            for mod, tname in single_target_mods.items()
+        }
+        proposals = shared_candidates(mod_texts, mod_sites, list(single_target_mods))
+        # Determine minimal common imports actually shared by all candidate modules (excluding audited proof modules).
+        per_mod_imps = [
+            [m for m in scan_imports(text) if m not in set(current_audited)]
+            for text in mod_texts.values()
+        ]
+        shared_imp_set = set(per_mod_imps[0]).intersection(*per_mod_imps[1:]) if per_mod_imps else set()
+        common_imports = [m for m in per_mod_imps[0] if m in shared_imp_set] if per_mod_imps else []
+        if not common_imports:
+            common_imports = [m for m in bg_modules if m in current_sources and m not in set(current_audited)]
+
+        seen_shared_keys: set[str] = set()
+        for count in range(1, min(max_shared, len(proposals)) + 1):
+            changed_texts, helper_src, used_mods, details = apply_shared(
+                mod_texts,
+                mod_sites,
+                proposals[:count],
+                common_imports,
+                namespace=shared_module,
+                local=False,
+            )
+            if not helper_src or not details["lemmas"]:
+                continue
+            dedup_key = sha256_bytes((helper_src + "".join(changed_texts.values())).encode("utf-8"))
+            if dedup_key in seen_shared_keys:
+                continue
+            seen_shared_keys.add(dedup_key)
+
+            cand_sources = dict(current_sources)
+            cand_sources[shared_module] = helper_src.encode("utf-8")
+            for mod in used_mods:
+                cand_sources[mod] = _append_import(changed_texts[mod], shared_module).encode("utf-8")
+            cand_audited = list(dict.fromkeys([shared_module, *current_audited]))
+
+            lbl = f"tier2-shared-{count}"
+            res = check_candidate(
+                lbl,
+                cand_sources,
+                cand_audited,
+                inspect=True,
+                extra_meta={"shared_extraction": details},
+            )
+            if res["status"] == "verified":
+                reach = verify_shared_reachability(res["audit"]["declarations"], shared_module)
+                distinct_users = {t for ts in reach.values() for t in ts}
+                reused_ok = len(distinct_users) >= 2
+                attempts[lbl]["shared_reachability"] = reach
+                attempts[lbl]["verified_shared_reused"] = reused_ok
+                verified_routes[lbl]["shared_reachability"] = reach
+                verified_routes[lbl]["verified_shared_reused"] = reused_ok
+                if reused_ok and _select_key(verified_routes[lbl], mode) <= _select_key(current_res, mode):
+                    current_label = lbl
+                    current_res = verified_routes[lbl]
+                    current_sources = cand_sources
+                    current_audited = cand_audited
+
+    # ---- Tier 2B (optional): Bounded `exact?` reproof on longest remaining live site ----
+    if try_exact_reproof:
+        live_sites: list[tuple[str, str, dict]] = []
+        for mod, tnames in targets_by_mod.items():
+            if mod in bg_set:
+                continue
+            for tname in tnames:
+                for s in current_res.get("sites", {}).get(tname, ()):
+                    if s["live"]:
+                        live_sites.append((mod, tname, s))
+        if live_sites:
+            mod, tname, longest = max(live_sites, key=lambda item: item[2]["stop"] - item[2]["start"])
+            text = current_sources[mod].decode("utf-8")
+            indent_str = line_indent(text.encode("utf-8"), longest["start"])
+            tactic = f"have {longest['name']} : {longest['type']} := by exact?".replace(
+                "\n", "\n" + indent_str + "  "
+            )
+            rewritten = splice_bytes(text, [(longest, tactic)], require_have_prefix=True)
+            cand_sources = {**current_sources, mod: rewritten.encode("utf-8")}
+            if shared_module in cand_sources:
+                cand_sources[mod] = _append_import(rewritten, shared_module).encode("utf-8")
+            res = check_candidate(
+                "tier2-reprove-exact",
+                cand_sources,
+                current_audited,
+                inspect=True,
+                extra_meta={"reproved_target": tname, "reproved_site": longest["name"]},
+            )
+            if res["status"] == "verified":
+                if shared_module in current_audited:
+                    reach = verify_shared_reachability(res["audit"]["declarations"], shared_module)
+                    reused_ok = len({t for ts in reach.values() for t in ts}) >= 2
+                    attempts["tier2-reprove-exact"]["shared_reachability"] = reach
+                    attempts["tier2-reprove-exact"]["verified_shared_reused"] = reused_ok
+                    verified_routes["tier2-reprove-exact"]["shared_reachability"] = reach
+                    verified_routes["tier2-reprove-exact"]["verified_shared_reused"] = reused_ok
+                if _select_key(verified_routes["tier2-reprove-exact"], mode) <= _select_key(current_res, mode):
+                    current_label = "tier2-reprove-exact"
+                    current_res = verified_routes["tier2-reprove-exact"]
+                    current_sources = cand_sources
+
+    # Select best overall verified route according to requested mode.
+    best_label = min(verified_routes, key=lambda lbl: _select_key(verified_routes[lbl], mode))
+    best_route = verified_routes[best_label]
+    best_sources = route_sources[best_label]
+    best_audited = route_audited[best_label]
+
+    # Save verified baseline & compressed snapshots cleanly.
+    baseline_manifest = _save_sources_snapshot(sources, work / "baseline", list(sources))
+    compressed_manifest = _save_sources_snapshot(best_sources, work / "compressed", list(best_sources))
+
+    has_mathlib = any(
+        m == "Mathlib" or m.startswith("Mathlib.") for m in baseline["audit"].get("imported_modules", [])
+    )
+    b_met = baseline["metrics"]
+    c_met = best_route["metrics"]
+    receipt = {
+        "schema_version": 1,
+        "skill": SKILL_NAME,
+        "skill_version": SKILL_VERSION,
+        "study_id": study_id,
+        "status": "compressed_verified",
+        "mode": mode,
+        "lean": {k: v for k, v in lean_info.items() if k != "env_override"},
+        "background_modules": bg_modules,
+        "targets": [t["name"] for t in challenge_targets],
+        "selected_route": best_label,
+        "selected_audited_modules": best_audited,
+        "baseline_metrics": b_met,
+        "compressed_metrics": c_met,
+        "delta": {
+            "source_tokens_saved": b_met["source_tokens"] - c_met["source_tokens"],
+            "source_utf8_bytes_saved": b_met["source_utf8_bytes"] - c_met["source_utf8_bytes"],
+            "zlib_9_bytes_saved": b_met["zlib_9_bytes"] - c_met["zlib_9_bytes"],
+            "bzip2_9_bytes_saved": b_met["bzip2_9_bytes"] - c_met["bzip2_9_bytes"],
+            "expr_nodes_saved": b_met["expr_nodes"] - c_met["expr_nodes"],
+        },
+        "axioms": best_route["audit"]["axioms"],
+        "baseline_files": baseline_manifest,
+        "compressed_files": compressed_manifest,
+        "attempts": attempts,
+        "next_step_hints": strategy_hints_for_version(lean_info, has_mathlib=has_mathlib),
+        "scope": (
+            "Verified proof-compression artifact produced by compress-lean-proofs. "
+            "Certifies goal preservation and kernel axiom policy on the supplied targets only; "
+            "does not assert global minimality or general mathematical value."
+        ),
+    }
+    write_json(work / "compression-receipt.json", receipt)
+    return receipt
+
+
+def export_maam_study(
+    receipt_path: Path,
+    output_dir: Path,
+    *,
+    candidate_id: str = "compressed-shared-or-external",
+    candidate_modules: list[str] | None = None,
+    candidate_sources_dir: Path | None = None,
+    treatment_route_dir: Path | None = None,
+    treatment_modules: list[str] | None = None,
+    extra_stage_routes: list[dict] | None = None,
+) -> dict:
+    """Export a read-only study.json compatible with `python -m maam precompression --study`."""
+    receipt_file = Path(receipt_path).resolve()
+    work = receipt_file.parent
+    receipt = read_json(receipt_file)
+    if receipt.get("status") != "compressed_verified":
+        raise CompressionError("export-study requires a compressed_verified receipt")
+
+    out = Path(output_dir).resolve()
+    out.mkdir(parents=True, exist_ok=False)
+
+    bg_modules = list(receipt.get("background_modules", []))
+    targets = list(receipt["targets"])
+
+    # Copy all unique sources under collision-free module labels for MAAM's precompression schema.
+    source_descriptors: dict[str, dict] = {}
+
+    def register_module(mod_name: str, blob: bytes, filename: str) -> None:
+        if mod_name in source_descriptors:
+            if source_descriptors[mod_name]["sha256"] != sha256_bytes(blob):
+                raise CompressionError(f"conflicting source content for module {mod_name}")
+            return
+        dest = out / filename
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(blob)
+        source_descriptors[mod_name] = {"path": filename, "sha256": sha256_bytes(blob)}
+
+    # Register background modules.
+    for mod in bg_modules:
+        rel = receipt["baseline_files"][mod]["path"]
+        blob = (work / "baseline" / rel).read_bytes()
+        register_module(mod, blob, f"bg/{rel}")
+
+    # Register baseline (historical) audited modules under Historical.<mod>.
+    base_audited = [m for m in receipt["attempts"]["baseline"]["audited_modules"] if m not in set(bg_modules)]
+    hist_route_mods: list[str] = []
+    for mod in base_audited:
+        rel = receipt["baseline_files"][mod]["path"]
+        blob = (work / "baseline" / rel).read_bytes()
+        alias = f"Historical.{mod}"
+        register_module(alias, blob, f"historical/{rel}")
+        hist_route_mods.append(alias)
+
+    # Register compressed (prepared) audited modules under Prepared.<mod>.
+    comp_audited = [m for m in receipt["selected_audited_modules"] if m not in set(bg_modules)]
+    prep_route_mods: list[str] = []
+    for mod in comp_audited:
+        rel = receipt["compressed_files"][mod]["path"]
+        blob = (work / "compressed" / rel).read_bytes()
+        alias = f"Prepared.{mod}"
+        register_module(alias, blob, f"prepared/{rel}")
+        prep_route_mods.append(alias)
+
+    # Candidate modules: either explicitly supplied external candidate package, or a placeholder/shared module.
+    cand_mods: list[str] = []
+    if candidate_modules and candidate_sources_dir:
+        cdir = Path(candidate_sources_dir).resolve()
+        for mod in candidate_modules:
+            rel = module_to_relpath(mod)
+            blob = (cdir / rel).read_bytes()
+            register_module(mod, blob, f"candidate/{rel.as_posix()}")
+            cand_mods.append(mod)
+    else:
+        # When evaluating pure precompression without an external theory package, supply an empty-noop candidate
+        # or explicit shared helper module if present.
+        shared_in_comp = [m for m in comp_audited if m not in set(base_audited)]
+        if shared_in_comp:
+            for mod in shared_in_comp:
+                cand_mods.append(f"Prepared.{mod}")
+        else:
+            cand_mod = "CandidatePlaceholder"
+            register_module(cand_mod, b"-- no external candidate package supplied\n", "candidate/Placeholder.lean")
+            cand_mods = [cand_mod]
+
+    routes = [
+        {"id": "historical", "stage": "historical", "modules": hist_route_mods, "targets": targets},
+        {"id": receipt["selected_route"], "stage": "prepared", "modules": prep_route_mods, "targets": targets},
+    ]
+
+    if treatment_route_dir and treatment_modules:
+        tdir = Path(treatment_route_dir).resolve()
+        treat_mods: list[str] = list(cand_mods)
+        for mod in treatment_modules:
+            rel = module_to_relpath(mod)
+            blob = (tdir / rel).read_bytes()
+            alias = f"Treatment.{mod}"
+            register_module(alias, blob, f"treatment/{rel.as_posix()}")
+            treat_mods.append(alias)
+        routes.append({"id": "treatment", "stage": "treatment", "modules": treat_mods, "targets": targets})
+
+    for extra in extra_stage_routes or []:
+        extra_mods: list[str] = []
+        edir = Path(extra["dir"]).resolve()
+        prefix = extra["prefix"]
+        for mod in extra["modules"]:
+            if mod in source_descriptors:
+                extra_mods.append(mod)
+            else:
+                rel = module_to_relpath(mod)
+                blob = (edir / rel).read_bytes()
+                alias = f"{prefix}.{mod}"
+                register_module(alias, blob, f"{prefix.lower()}/{rel.as_posix()}")
+                extra_mods.append(alias)
+        routes.append(
+            {"id": extra["id"], "stage": extra["stage"], "modules": extra_mods, "targets": targets}
+        )
+
+    study = {
+        "schema_version": 1,
+        "phase": "precompression_source_portfolios",
+        "study_id": receipt["study_id"],
+        "targets": targets,
+        "background_modules": bg_modules,
+        "candidate": {"id": candidate_id, "modules": cand_mods},
+        "sources": source_descriptors,
+        "routes": routes,
+    }
+    write_json(out / "study.json", study)
+    return study
+
+
+def verify_against_challenge(
+    challenge_path: Path,
+    source_dir: Path,
+    workdir: Path,
+    *,
+    audited_modules: list[str] | None = None,
+    lean: str | None = None,
+    project_root: Path | None = None,
+) -> dict:
+    """Verify manually/Agent-edited Lean modules against a frozen Challenge file (Tier 3 gate)."""
+    challenge = read_json(challenge_path)
+    bg_modules = list(challenge.get("background_modules", []))
+    audited = list(audited_modules or challenge["audited_modules"])
+    sources = load_project_sources(source_dir, audited, bg_modules)
+    prefixes = challenge.get("allowed_module_prefixes") or None
+    if prefixes:
+        prefixes = list(dict.fromkeys([*prefixes, *sources.keys()]))
+    return verify_modules(
+        sources,
+        audited_modules=audited,
+        targets=challenge["targets"],
+        artifact_dir=workdir,
+        lean=lean,
+        project_root=project_root or source_dir,
+        allowed_module_prefixes=prefixes,
+        declared_assumption_axioms=challenge.get("declared_assumption_axioms"),
+        declared_assumption_prefixes=challenge.get("declared_assumption_prefixes"),
+        inspect_sites=True,
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(description=__doc__)
+    sub = root.add_subparsers(dest="command", required=True)
+
+    for cmd in ("scan", "run"):
+        p = sub.add_parser(cmd)
+        p.add_argument("--project-dir", type=Path, help="Lean project root directory")
+        p.add_argument("--module", action="append", default=[], help="audited proof module (repeatable)")
+        p.add_argument("--background-module", action="append", default=[], help="fixed background module")
+        p.add_argument("--target", action="append", default=[], help="root target theorem name")
+        p.add_argument("--maam-suite", type=Path, help="optional frozen MAAM suite JSON")
+        p.add_argument("--archive-bundle", type=Path, help="archived baseline bundle JSON (with --maam-suite)")
+        p.add_argument("--lean", help="explicit Lean executable path")
+        p.add_argument("--study-id", default="compressed-proof-portfolio")
+        p.add_argument("--output", type=Path, help="write a copy of JSON output to a new file")
+        if cmd == "run":
+            p.add_argument("--workdir", required=True, type=Path, help="new output directory")
+            p.add_argument("--mode", choices=("compact", "modular", "fast"), default="compact")
+            p.add_argument("--max-shared", type=int, default=2)
+            p.add_argument("--no-exact-reproof", action="store_true")
+        else:
+            p.add_argument("--workdir", type=Path, help="optional directory to keep scan artifacts")
+
+    pv = sub.add_parser("verify", help="verify edited sources against a frozen challenge.json")
+    pv.add_argument("--challenge", required=True, type=Path)
+    pv.add_argument("--source-dir", required=True, type=Path)
+    pv.add_argument("--module", action="append", default=[], help="override audited modules (e.g., if shared helper added)")
+    pv.add_argument("--workdir", required=True, type=Path)
+    pv.add_argument("--lean", help="explicit Lean executable path")
+    pv.add_argument("--output", type=Path)
+
+    pe = sub.add_parser("export-study", help="export a read-only study.json for `maam precompression`")
+    pe.add_argument("--receipt", required=True, type=Path)
+    pe.add_argument("--output-dir", required=True, type=Path)
+    pe.add_argument("--candidate-id", default="compressed-shared-or-external")
+    pe.add_argument("--candidate-module", action="append", default=[])
+    pe.add_argument("--candidate-dir", type=Path)
+    pe.add_argument("--treatment-dir", type=Path)
+    pe.add_argument("--treatment-module", action="append", default=[])
+
+    return root
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if args.command in ("scan", "run"):
+            if args.maam_suite:
+                if not args.archive_bundle:
+                    raise CompressionError("--maam-suite requires --archive-bundle")
+                loaded = _load_maam_suite_and_archive(args.maam_suite, args.archive_bundle)
+                sources = loaded["sources"]
+                audited = loaded["proof_modules"]
+                background = loaded["background_modules"]
+                targets = [{"name": t["name"], "expectedConst": t["expectedConst"]} for t in loaded["targets"]]
+                allowed_prefixes = loaded["allowed_module_prefixes"]
+                project_root = None
+                study_id = loaded["suite_id"] if args.study_id == "compressed-proof-portfolio" else args.study_id
+            else:
+                if not args.project_dir or not args.module or not args.target:
+                    raise CompressionError("specify --project-dir, --module, and --target (or --maam-suite)")
+                sources = load_project_sources(args.project_dir, args.module, args.background_module)
+                audited = args.module
+                background = args.background_module
+                targets = [{"name": t} for t in args.target]
+                allowed_prefixes = None
+                project_root = args.project_dir
+                study_id = args.study_id
+
+            if args.command == "scan":
+                report = scan_portfolio(
+                    sources,
+                    audited_modules=audited,
+                    targets=targets,
+                    background_modules=background,
+                    lean=args.lean,
+                    project_root=project_root,
+                    workdir=args.workdir,
+                    allowed_module_prefixes=allowed_prefixes,
+                )
+            else:
+                report = run_compression(
+                    sources,
+                    audited_modules=audited,
+                    targets=targets,
+                    workdir=args.workdir,
+                    background_modules=background,
+                    lean=args.lean,
+                    project_root=project_root,
+                    mode=args.mode,
+                    max_shared=args.max_shared,
+                    try_exact_reproof=not args.no_exact_reproof,
+                    allowed_module_prefixes=allowed_prefixes,
+                    study_id=study_id,
+                )
+            if args.output:
+                write_json(args.output, report)
+            else:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 0 if report.get("status") in {"scanned", "compressed_verified"} else 2
+
+        if args.command == "verify":
+            report = verify_against_challenge(
+                args.challenge,
+                args.source_dir,
+                args.workdir,
+                audited_modules=args.module or None,
+                lean=args.lean,
+            )
+            if args.output:
+                write_json(args.output, report)
+            else:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 0 if report["status"] == "verified" else 3
+
+        if args.command == "export-study":
+            study = export_maam_study(
+                args.receipt,
+                args.output_dir,
+                candidate_id=args.candidate_id,
+                candidate_modules=args.candidate_module or None,
+                candidate_sources_dir=args.candidate_dir,
+                treatment_route_dir=args.treatment_dir,
+                treatment_modules=args.treatment_module or None,
+            )
+            print(json.dumps({"status": "exported", "study": str(args.output_dir / "study.json"), "routes": len(study["routes"])}, ensure_ascii=False, indent=2))
+            return 0
+    except (CompressionError, OSError, ValueError) as exc:
+        print(json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

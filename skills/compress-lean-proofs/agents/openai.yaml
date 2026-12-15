@@ -1,0 +1,4 @@
+interface:
+  display_name: "Compress Lean Proofs"
+  short_description: "Compress, tree-shake, and extract shared lemmas from Lean 4 proofs"
+  default_prompt: "Use $compress-lean-proofs to compress and refactor verified Lean 4 proofs while strictly preserving theorem signatures and axiom policies."
