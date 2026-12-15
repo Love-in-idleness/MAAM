@@ -4,7 +4,7 @@ on:
     paths:
       - 'maam/common.py'
       - 'maam/theory.py'
-      - 'maam/PackageCheck.lean'
+      - 'maam/KernelAudit.lean'
       - 'maam/cli.py'
       - 'experiments/hom_kernel/**'
       - 'scripts/check_theory_package.py'
@@ -13,7 +13,7 @@ on:
     paths:
       - 'maam/common.py'
       - 'maam/theory.py'
-      - 'maam/PackageCheck.lean'
+      - 'maam/KernelAudit.lean'
       - 'experiments/hom_kernel/**'
       - 'scripts/check_theory_package.py'
       - '.github/workflows/theory-package.yml'

@@ -33,7 +33,7 @@ def _default_sysroot():
 
 
 SYSROOT = _default_sysroot()
-CHECKER = Path(__file__).with_name("PackageCheck.lean")
+CHECKER = Path(__file__).with_name("KernelAudit.lean")
 BWRAP = "/usr/bin/bwrap"
 MAX_OUTPUT_BYTES = 128 * 1024 * 1024
 
@@ -103,7 +103,7 @@ def build_command(arguments, cwd=None, *, scratch=None):
             if not (work / "audit-input.json").is_file():
                 raise ValueError("audit input is missing")
             output = work / "audit-output.json"
-            arguments[1] = "/checker/PackageCheck.lean"
+            arguments[1] = "/checker/KernelAudit.lean"
         else:
             raise ValueError("only migration verifier compile, audit, and query commands are allowed")
         if scratch is None:
@@ -120,7 +120,7 @@ def build_command(arguments, cwd=None, *, scratch=None):
                "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
                "--symlink", "usr/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev",
                "--size", "67108864", "--tmpfs", "/tmp", "--ro-bind", str(toolchain), "/toolchain",
-               "--ro-bind", str(checker), "/checker/PackageCheck.lean",
+               "--ro-bind", str(checker), "/checker/KernelAudit.lean",
                "--setenv", "PATH", "/toolchain/bin:/usr/bin", "--setenv", "HOME", "/nonexistent",
                "--setenv", "TMPDIR", "/tmp", "--setenv", "LANG", "C.UTF-8"]
     if work is not None:
@@ -184,7 +184,7 @@ def _probe(wrapper):
             "assert os.environ.get('MAAM_SANDBOX_PRIVATE') is None",
             "assert not pathlib.Path(" + repr(str(sentinel)) + ").exists()",
             home_check,
-            "for name in ['Probe.lean', 'frozen.lean', 'frozen.olean', 'audit-input.json', '/checker/PackageCheck.lean', '/toolchain/bin/lean']:",
+            "for name in ['Probe.lean', 'frozen.lean', 'frozen.olean', 'audit-input.json', '/checker/KernelAudit.lean', '/toolchain/bin/lean']:",
             "    try:",
             "        stream = open(name, 'r+b')",
             "    except OSError:",

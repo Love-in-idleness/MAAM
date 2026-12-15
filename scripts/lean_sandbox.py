@@ -21,7 +21,7 @@ def _default_sysroot():
 
 
 SYSROOT = _default_sysroot()
-CHECKER = ROOT / "maam" / "PackageCheck.lean"
+CHECKER = ROOT / "maam" / "KernelAudit.lean"
 BWRAP = _sandbox.BWRAP
 
 

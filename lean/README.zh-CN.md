@@ -34,5 +34,5 @@ python -m maam score --corpus data/hyperreal-local.json --name Hyperreal.infinit
 
 ## 边界与长度口径
 
-- **`unsafe` 与循环**：本小语料适配器将 `unsafe` 声明标为带 admission 的原始边界，JSON 计算器拒绝其余循环；而全库实验的 `maam/PaperExport.lean` 保留 `unsafe` 声明并收缩 SCC。二者构成不同的语料定义。
+- **`unsafe` 与循环**：统一流式 JSONL 导出器 `maam/Export.lean` 在传入 `--unsafe-as-primitive`（`maam export-lean` 默认）时将 `unsafe` 声明标为带 admission 的原始边界，并由 `Corpus.load` 拒绝其余循环；不传该标志时保留 `unsafe` 声明，供全库分析脚本 `scripts/analyze_mathlib.py` 收缩 SCC。
 - **引用计数 vs. 源码 token**：`simp` 等策略会展开出更大的内核项，内部引用数不能冒充源码 token 数。本适配器使用引用计数口径，源码 token 仅由独立的固定快照管线生成。

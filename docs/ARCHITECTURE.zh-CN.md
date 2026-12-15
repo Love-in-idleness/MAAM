@@ -10,15 +10,15 @@ MAAM 将**证明生产**、**证明压缩**、**只读指标评价**与**历史�
 | --- | --- | --- | --- |
 | **1. 证明生产与迁移** | 任意外部求解器、人类作者或 [skills/evaluate-theory-package/](../skills/evaluate-theory-package/SKILL.md) | 产出可编译的 Lean 4 证明与候选理论包，并在外部记录模型与调用成本 | `maam/` 核心包零内置供应商 SDK 与 API 计费状态机 |
 | **2. 证明压缩与重构** | [skills/compress-lean-proofs/](../skills/compress-lean-proofs/SKILL.md)（由 [.agents/skills.json](../.agents/skills.json) 自动发现） | 死声明裁剪、冗余导入收敛、局部重写、跨模块共享引理抽取及 Challenge-Solution 内核等价门禁（`VerifyEquiv.lean`） | 零 `maam` 导入；单向导出只读收据与 `study.json` |
-| **3. 只读评价引擎（`maam/`）** | [maam/](../maam/)（约 4,440 行 Python + 5 个 Lean 核验/导出脚本） | 计算静态兴趣指标（`T0`/`I0`/`I1`/`E_F`）、整包联合字节压缩（`zlib-9`/`bzip2-9`）、三段式分账、理论包核验/消融与多仓库跨论文复用审计 | 纯只读评价器；不含证明改写器与大模型调用代码 |
+| **3. 只读评价引擎（`maam/`）** | [maam/](../maam/)（约 4,470 行 Python + 2 个统一 Lean 组件：`Export.lean` 与 `KernelAudit.lean`） | 计算静态兴趣指标（`T0`/`I0`/`I1`/`E_F`）、流式 JSONL 导出、全 DAG 内核与三层公理审计、整包联合字节压缩（`zlib-9`/`bzip2-9`）、三段式分账、理论包核验/消融与多仓库跨论文复用审计 | 纯只读评价器；不含证明改写器与大模型调用代码 |
 | **4. 历史实验与发布归档** | `archive/experiments` 分支、`v0.1.0` 标签、GitHub Releases（`v0.2.0`+） | 在 `main` 之外永久保存历史 `experiments/`、原始 `results/`、完整 `reports/` 与拆分前控制器（`v0.1.0`）；Release 仅发布验证结果与可视化图表 | 以输入数据 SHA-256 与账本重算校验，不再用僵化的脚本字节自锁阻碍迭代 |
 
 ## `maam/` 内部四层无倒挂依赖结构
 
 - **Layer 0 · 零业务原语层**：[common.py](../maam/common.py)（`canonical`、`digest`、`inside`、`seal`/`unseal`、`session_lock`、`data_fingerprints_match`）、[corpus.py](../maam/corpus.py)、[numeric.py](../maam/numeric.py)、[compression.py](../maam/compression.py)、[lean_sandbox.py](../maam/lean_sandbox.py)。
-- **Layer 1 · 静态指标与 Lean 导出层**：[pagerank.py](../maam/pagerank.py)、[calculator.py](../maam/calculator.py)、[proofs.py](../maam/proofs.py)、[index.py](../maam/index.py)、[monoids.py](../maam/monoids.py)、[lean.py](../maam/lean.py)、[Export.lean](../maam/Export.lean)、[PaperExport.lean](../maam/PaperExport.lean)。
-- **Layer 2 · 现代组合核算与跨论文复用层**：[attribution.py](../maam/attribution.py)、[reuse.py](../maam/reuse.py)、[precompression.py](../maam/precompression.py)、[lake_project.py](../maam/lake_project.py)、[cross_paper_reuse.py](../maam/cross_paper_reuse.py)、[ExternalAudit.lean](../maam/ExternalAudit.lean)。本层仅依赖 Layer 0，对旧 `migration.py` 与 `theory.py` 零反向依赖。
-- **Layer 3 · 受控参考迁移与消融评估层**：[theory.py](../maam/theory.py)、[migration.py](../maam/migration.py)、[ablation.py](../maam/ablation.py)、[baseline.py](../maam/baseline.py)、[PackageCheck.lean](../maam/PackageCheck.lean)、[Inventory.lean](../maam/Inventory.lean)。
+- **Layer 1 · 静态指标与统一流式 Lean 导出层**：[pagerank.py](../maam/pagerank.py)、[calculator.py](../maam/calculator.py)、[proofs.py](../maam/proofs.py)、[index.py](../maam/index.py)、[monoids.py](../maam/monoids.py)、[lean.py](../maam/lean.py)、[Export.lean](../maam/Export.lean)（统一单一流式 JSONL 格式，按需开启源码上下文 token 解析）。
+- **Layer 2 · 现代组合核算与跨论文复用层**：[attribution.py](../maam/attribution.py)、[reuse.py](../maam/reuse.py)、[precompression.py](../maam/precompression.py)、[lake_project.py](../maam/lake_project.py)、[cross_paper_reuse.py](../maam/cross_paper_reuse.py)、[KernelAudit.lean](../maam/KernelAudit.lean)（统一线性时间 DAG 去重 `Expr` 节点计数与三层公理审计，支持可选白名单、目标等价核验、源码 token 切分与模块清点）。本层仅依赖 Layer 0，对旧 `migration.py` 与 `theory.py` 零反向依赖。
+- **Layer 3 · 受控参考迁移与消融评估层**：[theory.py](../maam/theory.py)、[migration.py](../maam/migration.py)、[ablation.py](../maam/ablation.py)、[baseline.py](../maam/baseline.py)（全部统一调用 [KernelAudit.lean](../maam/KernelAudit.lean)）。
 
 ## 溯源策略：区分数据指纹与代码演化
 

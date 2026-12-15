@@ -4,10 +4,9 @@ on:
     paths:
       - 'maam/common.py'
       - 'maam/ablation.py'
-      - 'maam/Inventory.lean'
       - 'maam/migration.py'
       - 'maam/theory.py'
-      - 'maam/PackageCheck.lean'
+      - 'maam/KernelAudit.lean'
       - 'experiments/hom_kernel_ablation/**'
       - 'scripts/check_ablation.py'
       - 'tests/test_ablation.py'
@@ -16,10 +15,9 @@ on:
     paths:
       - 'maam/common.py'
       - 'maam/ablation.py'
-      - 'maam/Inventory.lean'
       - 'maam/migration.py'
       - 'maam/theory.py'
-      - 'maam/PackageCheck.lean'
+      - 'maam/KernelAudit.lean'
       - 'experiments/hom_kernel_ablation/**'
       - 'scripts/check_ablation.py'
       - 'tests/test_ablation.py'
@@ -47,10 +45,10 @@ jobs:
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.24.0
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
-      - name: Check inventory API before replaying proofs
+      - name: Check KernelAudit API before replaying proofs
         run: |
           mkdir -p data
-          lean -o data/inventory-check.olean maam/Inventory.lean
+          lean -o data/kernel-audit-check.olean maam/KernelAudit.lean
       - name: Verify 140 proof candidates and complete expression inventories
         run: python scripts/check_ablation.py --output data/ablation --workers 2
       - uses: actions/upload-artifact@v4

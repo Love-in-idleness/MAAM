@@ -3,7 +3,7 @@ on:
   push:
     branches: [research/monoid-reproduction]
     paths:
-      - 'maam/PaperExport.lean'
+      - 'maam/Export.lean'
       - 'scripts/analyze_mathlib.py'
       - 'scripts/paper_config.json'
       - 'scripts/build_paper_exporter.sh'
@@ -36,7 +36,7 @@ jobs:
         run: |
           (cd lean && lean -o Demo.olean Demo.lean)
           bash scripts/build_paper_exporter.sh
-          LEAN_SYSROOT="$(lean --print-prefix)" LEAN_PATH=lean MAAM_PROGRESS_INTERVAL=1 bash scripts/run_paper_exporter.sh Demo Demo lean data/paper-smoke.jsonl smoke
+          LEAN_SYSROOT="$(lean --print-prefix)" LEAN_PATH=lean MAAM_PROGRESS_INTERVAL=1 bash scripts/run_paper_exporter.sh --module Demo --expand-prefix Demo --source-root lean --revision smoke --self-check --output data/paper-smoke.jsonl
           python scripts/check_paper_smoke.py data/paper-smoke.jsonl
           python -m unittest discover -s tests -p test_paper_analysis.py -v
           python scripts/analyze_mathlib.py --input data/paper-smoke.jsonl --output data/paper-smoke-report --index data/paper-smoke.sqlite
@@ -55,7 +55,7 @@ jobs:
       - name: Export all declarations and source measurements
         working-directory: vendor/mathlib
         run: |
-          LEAN_SYSROOT="$(lean --print-prefix)" lake env bash ../../scripts/run_paper_exporter.sh Mathlib Mathlib . ../../data/mathlib.jsonl d167cc6dc962ab340507362ea2f4bcfcff44f01b
+          LEAN_SYSROOT="$(lean --print-prefix)" lake env bash ../../scripts/run_paper_exporter.sh --module Mathlib --expand-prefix Mathlib --source-root . --revision d167cc6dc962ab340507362ea2f4bcfcff44f01b --self-check --output ../../data/mathlib.jsonl
       - name: Recompute SCCs, exact expansions, fits, plots, and interest rankings
         run: |
           python scripts/analyze_mathlib.py --input data/mathlib.jsonl --output reports/mathlib --index data/mathlib-metrics.sqlite

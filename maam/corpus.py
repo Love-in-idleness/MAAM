@@ -2,6 +2,7 @@
 
 from collections import Counter, deque
 from dataclasses import dataclass
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -122,8 +123,67 @@ class Corpus:
 
     @classmethod
     def load(cls, path: str | Path):
-        with open(path, encoding="utf-8") as handle:
-            return cls(json.load(handle))
+        path = Path(path)
+        opener = gzip.open if path.name.endswith(".gz") else open
+        with opener(path, "rt", encoding="utf-8") as handle:
+            first = ""
+            for line in handle:
+                if line.strip():
+                    first = line
+                    break
+            if not first:
+                raise CorpusError(f"empty corpus file: {path}")
+            # Streaming JSONL format: first line is a complete JSON object with "record".
+            try:
+                head = json.loads(first)
+            except ValueError:
+                head = None
+            if isinstance(head, dict) and head.get("record") in {"metadata", "node"}:
+                meta: dict = {}
+                nodes: list[dict] = []
+                for idx, raw_line in enumerate([first, *handle], start=1):
+                    if not raw_line.strip():
+                        continue
+                    try:
+                        row = head if idx == 1 else json.loads(raw_line)
+                    except ValueError as exc:
+                        raise CorpusError(f"invalid JSONL on line {idx} of {path}: {exc}") from exc
+                    if not isinstance(row, dict):
+                        raise CorpusError(f"JSONL line {idx} of {path} must be a JSON object")
+                    kind_rec = row.get("record")
+                    if kind_rec == "metadata":
+                        meta = row
+                    elif kind_rec == "node":
+                        node = {
+                            "name": row.get("name"),
+                            "kind": row.get("kind"),
+                            "signature": row.get("signature", {}),
+                            "body": row.get("body"),
+                            "domain": row.get("domain") if row.get("domain") is not None else row.get("module"),
+                            "admitted": bool(row.get("admitted", False)) or row.get("name") in {"sorryAx", "Lean.sorryAx"},
+                        }
+                        if row.get("statement") is not None:
+                            node["statement"] = row["statement"]
+                        if row.get("signature_tokens") is not None:
+                            node["signature_tokens"] = row["signature_tokens"]
+                        if row.get("body_tokens") is not None:
+                            node["body_tokens"] = row["body_tokens"]
+                        nodes.append(node)
+                provenance = {k: v for k, v in meta.items() if k not in {"record", "schema_version", "corpus_id", "length_basis"}}
+                provenance.setdefault("kind", "lean_export")
+                data = {
+                    "schema_version": meta.get("schema_version", 1),
+                    "corpus_id": meta.get("corpus_id") or f"lean:{meta.get('module') or path.stem}",
+                    "length_basis": meta.get("length_basis", "references"),
+                    "provenance": provenance,
+                    "nodes": nodes,
+                }
+                return cls(data)
+            rest = handle.read()
+            try:
+                return cls(json.loads(first + rest))
+            except ValueError as exc:
+                raise CorpusError(f"invalid corpus JSON in {path}: {exc}") from exc
 
     def _topological_order(self) -> list[str]:
         pending = {k: len(e) for k, e in self.edges.items()}

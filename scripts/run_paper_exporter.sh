@@ -33,7 +33,7 @@ trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 trap 'cleanup' EXIT
 
-/usr/bin/time -v "$MAAM_EXPORT_ROOT/build/maam-paper-export" "$@" &
+/usr/bin/time -v "$MAAM_EXPORT_ROOT/build/maam-export" "$@" &
 MAAM_EXPORT_PID=$!
 
 while kill -0 "$MAAM_EXPORT_PID" 2>/dev/null; do

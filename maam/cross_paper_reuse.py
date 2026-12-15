@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 
 from . import __version__
-from .common import CORE_AXIOMS, canonical, digest, inside, nonempty_string, read_object
+from .common import CORE_AXIOMS, KERNEL_AUDITOR, canonical, digest, inside, nonempty_string, read_object
 from .compression import measure_sources
 from .corpus import CorpusError
 from .lake_project import (
@@ -39,7 +39,7 @@ from .lake_project import (
     toolchain_sysroot,
 )
 
-EXTERNAL_AUDITOR = Path(__file__).with_name("ExternalAudit.lean")
+EXTERNAL_AUDITOR = KERNEL_AUDITOR
 COHORT_SCHEMA_VERSION = 1
 COHORT_PHASE = "external_cross_paper_reuse"
 
@@ -416,7 +416,7 @@ def audit_paper_lean(
     compile_in_temp: bool = True,
     timeout: int = 180,
 ) -> dict:
-    """Run ExternalAudit.lean against one paper (optionally compiling in an isolated temp dir)."""
+    """Run KernelAudit.lean against one paper (optionally compiling in an isolated temp dir)."""
     manifest = loaded["manifest"]
     pkg = manifest["package"]
     pid = paper["paper_id"]
@@ -499,10 +499,10 @@ def audit_paper_lean(
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
-            raise CorpusError(f"ExternalAudit.lean timed out for {pid} after {timeout}s") from exc
+            raise CorpusError(f"KernelAudit.lean timed out for {pid} after {timeout}s") from exc
         if proc.returncode != 0 or not audit_out.is_file():
             raise CorpusError(
-                f"ExternalAudit.lean failed for {pid}:\n{(proc.stdout + proc.stderr)[-4000:]}"
+                f"KernelAudit.lean failed for {pid}:\n{(proc.stdout + proc.stderr)[-4000:]}"
             )
         audit = read_object(audit_out)
         audit["toolchain_banner"] = version_str

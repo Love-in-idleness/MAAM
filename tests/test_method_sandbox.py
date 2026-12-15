@@ -19,7 +19,7 @@ class MethodSandboxTests(unittest.TestCase):
         self.sysroot = self.root / "toolchain"
         (self.sysroot / "bin").mkdir(parents=True)
         (self.sysroot / "bin/lean").write_text("fixture")
-        self.checker = self.root / "PackageCheck.lean"
+        self.checker = self.root / "KernelAudit.lean"
         self.checker.write_text("fixture")
         self.bwrap = self.root / "bwrap"
         self.bwrap.touch()
@@ -59,8 +59,8 @@ class MethodSandboxTests(unittest.TestCase):
         (self.work / "audit-input.json").write_text("{}")
         command = sandbox.build_command(["--run", str(self.checker), "audit-input.json", "audit-output.json"],
                                         self.work, scratch=self.scratch)
-        self.assertEqual(command[-4:], ["--run", "/checker/PackageCheck.lean", "audit-input.json", "/output/result.json"])
-        self.assertIn([str(self.checker), "/checker/PackageCheck.lean"], self.options(command, "--ro-bind", 2))
+        self.assertEqual(command[-4:], ["--run", "/checker/KernelAudit.lean", "audit-input.json", "/output/result.json"])
+        self.assertIn([str(self.checker), "/checker/KernelAudit.lean"], self.options(command, "--ro-bind", 2))
 
     def test_queries_do_not_expose_attempt_or_output(self):
         for query in (["--version"], ["--print-prefix"]):

@@ -259,8 +259,9 @@ def verify_attempt(frozen, request, source, artifact, *, lean="lean"):
             charged = (package["modules"] if request["condition"] == "treatment" else []) + ["Proof"]
             required = package["declarations"] if request["condition"] == "treatment" else []
             config = {
-                "moduleName": "Proof", "allowedModules": ["Init"] + modules + ["Proof"],
-                "auditedModules": modules + ["Proof"], "allowedAxioms": CORE_AXIOMS,
+                "moduleNames": ["Proof"], "allowedModules": ["Init"] + modules + ["Proof"],
+                "auditedModules": modules + ["Proof"], "allowedCoreAxioms": CORE_AXIOMS,
+                "strictAxioms": True,
                 "packageModules": package["modules"] if required else [], "requiredDeclarations": required,
                 "targets": [{"name": "Submission.solve", "expected": request["task"]["goal"]}],
                 "sources": [{"moduleName": m, "path": str(work.joinpath(*m.split(".")).with_suffix(".lean"))}

@@ -36,16 +36,18 @@ jobs:
         run: lean -o Demo.olean Demo.lean
       - name: Export and evaluate
         run: |
-          python -m maam export-lean --runner lean --project lean --module Demo --target Demo.andRight --target Demo.modusPonens --target Demo.andSwap --target Demo.admittedExample --output results/lean-demo.json
-          python -m maam rank --corpus results/lean-demo.json --format text
-          python scripts/check_lean_smoke.py results/lean-demo.json
+          mkdir -p data
+          python -m maam export-lean --runner lean --project lean --module Demo --target Demo.andRight --target Demo.modusPonens --target Demo.andSwap --target Demo.admittedExample --output data/lean-demo.jsonl
+          python -m maam rank --corpus data/lean-demo.jsonl --format text
+          python scripts/check_lean_smoke.py data/lean-demo.jsonl
       - name: Compare native and interpreted streaming exports
         run: |
           bash scripts/build_paper_exporter.sh
           mkdir -p data
-          LEAN_PATH=lean lean --run maam/PaperExport.lean Demo Demo lean data/interpreted.jsonl smoke
-          LEAN_SYSROOT="$(lean --print-prefix)" LEAN_PATH=lean MAAM_PROGRESS_INTERVAL=1 bash scripts/run_paper_exporter.sh Demo Demo lean data/native.jsonl smoke
+          LEAN_PATH=lean lean --run maam/Export.lean --module Demo --expand-prefix Demo --source-root lean --revision smoke --self-check --output data/interpreted.jsonl
+          LEAN_SYSROOT="$(lean --print-prefix)" LEAN_PATH=lean MAAM_PROGRESS_INTERVAL=1 bash scripts/run_paper_exporter.sh --module Demo --expand-prefix Demo --source-root lean --revision smoke --self-check --output data/native.jsonl
           python scripts/check_paper_smoke.py data/native.jsonl
+          python -m maam rank --corpus data/native.jsonl --format text
           python - <<'PY'
           import json
           def read(path):

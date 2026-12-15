@@ -6,7 +6,7 @@ on:
       - 'maam/compression.py'
       - 'maam/precompression.py'
       - 'maam/attribution.py'
-      - 'maam/PackageCheck.lean'
+      - 'maam/KernelAudit.lean'
       - 'scripts/check_precompression.py'
       - 'experiments/precompression_v1/**'
       - '.github/workflows/precompression.yml'

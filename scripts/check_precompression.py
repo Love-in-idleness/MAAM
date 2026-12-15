@@ -49,7 +49,7 @@ def check(workdir, lean):
     version = command([executable, "--version"], "version")
     if not re.search(r"version 4\.33\.1\b", version):
         raise CorpusError("calibration requires Lean 4.33.1")
-    (workdir / "PackageCheck.lean").write_bytes(CHECKER.read_bytes())
+    (workdir / "KernelAudit.lean").write_bytes(CHECKER.read_bytes())
     for module, source in frozen["blobs"].items():
         (workdir / (module + ".lean")).write_bytes(source)
     for module in ("Base", "Candidate", "Historical", "Prepared", "Control", "Treatment"):
@@ -59,8 +59,9 @@ def check(workdir, lean):
         sources = ["Base", module]
         if module == "Treatment":
             sources.insert(1, "Candidate")
-        cfg = {"moduleName": module, "allowedModules": ["Init", *sources],
-               "auditedModules": sources, "allowedAxioms": [], "packageModules": sources,
+        cfg = {"moduleNames": [module], "allowedModules": ["Init", *sources],
+               "auditedModules": sources, "allowedCoreAxioms": [], "strictAxioms": True,
+               "packageModules": sources,
                "requiredDeclarations": ["Calibration.one", "Calibration.two"],
                "targets": [{"name": "Calibration.one", "expected": "Calibration.GoalOne"},
                            {"name": "Calibration.two", "expected": "Calibration.GoalTwo"}],
@@ -68,7 +69,7 @@ def check(workdir, lean):
         config = module + ".json"
         save_new(workdir / config, cfg)
         output = module + ".audit.json"
-        command([executable, "--run", "PackageCheck.lean", config, output], "audit-" + module)
+        command([executable, "--run", "KernelAudit.lean", config, output], "audit-" + module)
         audits[module] = json.loads((workdir / output).read_text())
     return {"schema_version": 1, "status": "verified_precompression_calibration",
             "lean_version": "4.33.1", "checker_sha256": digest(CHECKER.read_bytes()),

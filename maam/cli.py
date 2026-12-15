@@ -77,12 +77,15 @@ def parser():
     p.add_argument("--lean", default="lean")
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--output")
-    p = commands.add_parser("export-lean", help="export declarations from an existing Lean project")
+    p = commands.add_parser("export-lean", help="export declarations from an existing Lean project as streaming JSONL")
     p.add_argument("--project", default=".")
     p.add_argument("--module", required=True)
     p.add_argument("--output", dest="corpus_output", required=True)
     p.add_argument("--target", action="append", default=[])
     p.add_argument("--expand-prefix", action="append", default=[])
+    p.add_argument("--source-root", help="optional source root directory to parse exact declaration source tokens")
+    p.add_argument("--revision", help="optional revision label recorded in metadata")
+    p.add_argument("--self-check", action="store_true", help="run exporter counting and parser self-checks first")
     p.add_argument("--runner", choices=("lake", "lean"), default="lake")
     p.add_argument("--timeout", type=int, default=600)
     p = commands.add_parser("external-discover", help="discover a cross-paper reuse cohort across external Lean 4 / Lake repos")
@@ -105,7 +108,7 @@ def parser():
     p.add_argument("--assumption-prefix", action="append", default=None)
     p.add_argument("--baseline", action="append", default=[], help="optional no-package baseline mapping PAPER_ID=DIR (repeatable)")
     p.add_argument("--include-non-reusing", action="store_true")
-    p.add_argument("--verify-lean", action="store_true", help="run ExternalAudit.lean kernel dependency and stratified axiom audit")
+    p.add_argument("--verify-lean", action="store_true", help="run KernelAudit.lean DAG dependency and stratified axiom audit")
     p.add_argument("--lean", help="explicit Lean executable path (defaults to each project's lean-toolchain)")
     p.add_argument("--no-compile-in-temp", action="store_true", help="expect prebuilt .olean files instead of compiling in a temp dir")
     p.add_argument("--timeout", type=int, default=180)
@@ -169,8 +172,18 @@ def main(argv=None):
             report = system.evaluate(args.name) if args.command == "efficiency" else system.reuse_gain(args.name, args.goal)
         elif args.command == "export-lean":
             from .lean import export
-            report = export(args.project, args.module, args.corpus_output, targets=args.target,
-                            expand_prefixes=args.expand_prefix, runner=args.runner, timeout=args.timeout)
+            report = export(
+                args.project,
+                args.module,
+                args.corpus_output,
+                targets=args.target,
+                expand_prefixes=args.expand_prefix,
+                source_root=args.source_root,
+                revision=args.revision,
+                self_check=args.self_check,
+                runner=args.runner,
+                timeout=args.timeout,
+            )
         elif args.command in {"external-discover", "external-reuse"}:
             from .cross_paper_reuse import discover_reuse_cohort, evaluate_cohort
 

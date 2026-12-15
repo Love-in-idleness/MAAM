@@ -34,5 +34,5 @@ This creates a bounded local dependency closure whose scores differ from the ful
 
 ## Boundary & Length Conventions
 
-- **Unsafe & cycles**: This small-corpus adapter marks `unsafe` declarations as admitted primitive boundaries, and the JSON calculator rejects remaining cycles. In contrast, `maam/PaperExport.lean` retains `unsafe` declarations and condenses SCCs for the full-library experiment — these policies define distinct corpora.
+- **Unsafe & cycles**: The unified streaming JSONL exporter `maam/Export.lean` marks `unsafe` declarations as admitted primitive boundaries when invoked with `--unsafe-as-primitive` (default in `maam export-lean`, where `Corpus.load` rejects remaining cycles). Without `--unsafe-as-primitive`, `maam/Export.lean` retains `unsafe` declarations so `scripts/analyze_mathlib.py` can condense SCCs across full libraries.
 - **Reference counts vs. source tokens**: Tactics such as `simp` expand into larger elaborated terms, so internal reference counts are never presented as source token counts. This adapter outputs the reference-count basis; source-token metrics come only from the separate fixed-snapshot pipeline.

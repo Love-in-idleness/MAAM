@@ -20,7 +20,7 @@ class LeanSandboxTests(unittest.TestCase):
         self.sysroot = self.root / "toolchain"
         (self.sysroot / "bin").mkdir(parents=True)
         (self.sysroot / "bin/lean").write_text("fixture")
-        self.checker = self.root / "PackageCheck.lean"
+        self.checker = self.root / "KernelAudit.lean"
         self.checker.write_text("fixture")
         self.bwrap = self.root / "bwrap"
         self.bwrap.touch()
@@ -46,7 +46,7 @@ class LeanSandboxTests(unittest.TestCase):
         self.assertEqual(self.options(command, "--bind", 2), [[str(self.scratch), "/output"]])
         self.assertIn([str(self.attempt), str(self.attempt)], self.options(command, "--ro-bind", 2))
         self.assertIn([str(self.sysroot), "/toolchain"], self.options(command, "--ro-bind", 2))
-        self.assertIn([str(self.checker), "/checker/PackageCheck.lean"], self.options(command, "--ro-bind", 2))
+        self.assertIn([str(self.checker), "/checker/KernelAudit.lean"], self.options(command, "--ro-bind", 2))
         self.assertEqual(self.options(command, "--chdir", 1), [[str(self.attempt)]])
         self.assertEqual(command[-4:], ["-DmaxHeartbeats=200000", "-o", "/output/result.olean", "Proof.lean"])
         self.assertEqual(command[command.index("--") + 1], "/toolchain/bin/lean")
@@ -78,7 +78,7 @@ class LeanSandboxTests(unittest.TestCase):
         (self.attempt / "audit-input.json").write_text("{}")
         arguments = ["--run", str(self.checker), "audit-input.json", "audit-output.json"]
         command = sandbox.build_command(arguments, self.attempt, scratch=self.scratch)
-        self.assertEqual(command[-4:], ["--run", "/checker/PackageCheck.lean", "audit-input.json", "/output/result.json"])
+        self.assertEqual(command[-4:], ["--run", "/checker/KernelAudit.lean", "audit-input.json", "/output/result.json"])
         self.assertEqual(dict(self.options(command, "--setenv", 2))["LEAN_PATH"], str(self.attempt))
 
     def test_repository_nested_and_unexpected_directories_are_rejected(self):

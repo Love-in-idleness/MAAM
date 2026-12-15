@@ -16,11 +16,11 @@ import tempfile
 import time
 
 from . import __version__
-from .common import CORE_AXIOMS, digest, inside, names, nonempty_string, read_object
+from .common import CORE_AXIOMS, KERNEL_AUDITOR, digest, inside, names, nonempty_string, read_object
 from .corpus import CorpusError
 
 VERSION = 1
-CHECKER = Path(__file__).with_name("PackageCheck.lean")
+CHECKER = KERNEL_AUDITOR
 
 
 def load_experiment(path: str | Path) -> dict:
@@ -221,7 +221,7 @@ def run_experiment(path: str | Path, *, lean="lean") -> dict:
             "allowed_core_prefixes": ["Init"],
             "allowed_axioms": CORE_AXIOMS,
             "source_signature_convention": "includes declaration keyword, name and binders; excludes := separator",
-            "expr_convention": "constructor occurrences, including binder types; metadata wrappers excluded",
+            "expr_convention": "DAG-deduplicated unique Expr nodes (structural equality, metadata wrappers excluded)",
             "scope": "one controlled migration; not a human-interest or proof-search performance benchmark",
         },
         "trace": [], "audits": {}, "comparison": None,
@@ -252,10 +252,11 @@ def run_experiment(path: str | Path, *, lean="lean") -> dict:
                               "-o", str(relative.with_suffix(".olean")), str(relative.with_suffix(".lean"))],
                              work, env, resources, deadline, f"{condition}:compile:{module}", report["trace"])
                 config = {
-                    "moduleName": proof["entry_module"],
+                    "moduleNames": [proof["entry_module"]],
                     "allowedModules": ["Init"] + modules,
                     "auditedModules": modules,
-                    "allowedAxioms": CORE_AXIOMS,
+                    "allowedCoreAxioms": CORE_AXIOMS,
+                    "strictAxioms": True,
                     "packageModules": package["modules"] if condition == "treatment" else [],
                     "requiredDeclarations": package["declarations"] if condition == "treatment" else [],
                     "targets": [{"name": t[condition], "expected": t["goal"]} for t in manifest["tasks"]],

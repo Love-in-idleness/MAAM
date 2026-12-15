@@ -11,12 +11,12 @@ import subprocess
 import tempfile
 import time
 
-from .common import canonical, data_fingerprints_match, digest, inside, read_object, save_new, seal, unseal
+from .common import KERNEL_AUDITOR, canonical, data_fingerprints_match, digest, inside, read_object, save_new, seal, unseal
 from .corpus import CorpusError
 from .migration import load_suite, proof_source, start_session, submit_attempt, task_request
 from .theory import CHECKER
 
-INVENTORY = Path(__file__).with_name("Inventory.lean")
+INVENTORY = KERNEL_AUDITOR
 
 
 def frozen_file(root, descriptor, label):
@@ -165,8 +165,12 @@ def measure_attempt(frozen, request, attempt, budget, *, lean="lean"):
                 command([executable, f"-DmaxHeartbeats={budget['max_heartbeats']}", "-o",
                          str(relative.with_suffix(".olean")), str(relative.with_suffix(".lean"))], "compile:" + module)
             charged = (frozen["package"]["modules"] if request["condition"] == "treatment" else []) + ["Proof"]
-            save_new(work / "input.json", {"moduleName": "Proof", "allowedModules": ["Init"] + modules + ["Proof"],
-                                           "chargedModules": charged})
+            save_new(work / "input.json", {
+                "moduleNames": ["Proof"],
+                "allowedModules": ["Init"] + modules + ["Proof"],
+                "inventoryModules": charged,
+                "strictAxioms": True,
+            })
             command([executable, "--run", str(INVENTORY.resolve()), "input.json", "output.json"], "inventory")
             inventory = read_object(work / "output.json")
             if (inventory.get("lean_version") != frozen["manifest"]["lean_version"]
