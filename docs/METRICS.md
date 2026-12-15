@@ -16,7 +16,7 @@ Summing separately over signature and body references gives `Us` and `Ub`. Refer
 
 - The general JSON corpus interface rejects cycles.
 - The separate full-library Mathlib reproduction pipeline condenses strongly connected components (SCCs), removes internal edges, sums external multiplicities, and records each node's component size.
-- Whole-package compression ([COMPRESSED_PACKAGES.md](COMPRESSED_PACKAGES.md)) is an independent sidecar using canonical JSON and standard-library compressors (`zlib`/`bzip2`); it does not replace the paper metrics below.
+- Whole-package compression ([COMPRESSED_PACKAGES.md](archive/COMPRESSED_PACKAGES.md)) is an independent sidecar using canonical JSON and standard-library compressors (`zlib`/`bzip2`); it does not replace the paper metrics below.
 
 ## Paper Metrics ([ABFM §5](https://arxiv.org/html/2603.20396v1#S5))
 

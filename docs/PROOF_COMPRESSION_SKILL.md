@@ -11,10 +11,11 @@ Proof compression and proof refactoring are separated from MAAM's evaluation-met
 1. **Pipeline 1 — Proof Compression (`skills/compress-lean-proofs/`)**:
    - Consumes existing verified Lean 4 proofs (standalone `.lean` files, external Lake repositories, MAAM suite archives, or isolated grouped worker requests).
    - Enforces Challenge-Solution equivalence via `lean/VerifyEquiv.lean` (exact normalized theorem signatures, universe parameters, and 3-tier stratified axioms) instead of brittle Python self-hashing locks.
+   - Automatically detects Lake projects (`lakefile.toml`/`lakefile.lean`, custom `srcDir`, `lake-manifest.json` path dependencies, `lean-toolchain`, and cached `lake env printenv LEAN_PATH`; disable with `--no-lake-env`).
    - Runs composable compression tiers:
      - **Tier 0:** Freeze `challenge.json` from verified baseline.
      - **Tier 1:** Deterministic zero-LLM symbolic cleanup — kernel-backed dead-declaration tree-shaking, redundant import minimization, Lean `unusedVariables`/`unusedTactic` diagnostic inspection, dead `have` deletion, `compact_local`, and safe tactic rewrites (`simpa`, single-`exact` unwrap, consecutive `intro` merge).
-     - **Tier 2:** Cross-module alpha-equivalent shared-lemma extraction (`lean/RefactorSites.lean`) with upstream dead-binding pruning and kernel-verified reachability from at least two distinct targets.
+     - **Tier 2:** Cross-module alpha-equivalent shared-lemma extraction (`lean/RefactorSites.lean`) with upstream dead-binding pruning and kernel-verified reachability from at least two distinct targets, concrete `exact?` term materialization, plus automated Lean >= 4.22 `by grind` collapse on verbose targets and long live `have` sites (gated by `VerifyEquiv.lean`, opt-out via `--no-grind`).
      - **Tier 3:** Version-aware agent refactoring (`references/strategies.md` filters strategies by Lean version such as `grind` on Lean >= 4.22, supports `compact`/`modular`/`fast` modes and optional `lean-lsp-mcp` live feedback), gated by `compress_pipeline.py verify`.
      - **Tier 4:** Emits read-only artifacts (`compression-receipt.json`, verified `compressed/` sources, and `export-study` manifests).
 2. **Pipeline 2 — Evaluation & Accounting (`python -m maam`)**:

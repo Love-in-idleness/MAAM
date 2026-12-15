@@ -72,7 +72,7 @@ python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py run \
   --workdir /tmp/compressed-run
 ```
 
-The automated run executes in order:
+The automated run automatically detects Lake projects (`lakefile.toml`/`lakefile.lean`, custom `srcDir`, `lake-manifest.json` path dependencies, `lean-toolchain`, and cached `lake env printenv LEAN_PATH`, opt-out via `--no-lake-env`) and executes in order:
 1. **Tier 0 (Challenge freeze):** Compiles baseline in isolation and writes
    `challenge.json` with exact normalized `type_key`, `level_params`, and axioms.
 2. **Tier 1A (Tree-shaking):** Deletes kernel-unreachable internal declarations.
@@ -80,10 +80,15 @@ The automated run executes in order:
 4. **Tier 1C (Local symbolic cleanup):** Removes dead `have` bindings, folds
    verbose `have` terms (`compact_local`), and applies safe local patterns
    (`simpa`, single-`exact` unwrap, consecutive `intro` merge).
-5. **Tier 2 (Cross-module shared lemmas):** Clusters alpha-equivalent outer
-   `have` bindings via `lean/RefactorSites.lean`, extracts shared helper lemmas,
-   prunes newly-dead upstream local bindings, and requires kernel-verified
-   reachability from at least two distinct targets.
+5. **Tier 2A–2B (Cross-module shared lemmas & concrete `exact?` reproof):**
+   Clusters alpha-equivalent outer `have` bindings via `lean/RefactorSites.lean`,
+   extracts shared helper lemmas, prunes newly-dead upstream local bindings,
+   requires kernel-verified reachability from at least two distinct targets, and
+   materializes concrete `Try this:` terms.
+6. **Tier 2C (Lean >= 4.22 `grind` proof collapse):** Automatically tries
+   kernel-verified `:= by grind` on verbose targets and long live `have` sites
+   (when Lean >= 4.22.0 and `--mode` is not `fast`; opt-out via `--no-grind`),
+   pruning any shared helper left unused after collapse.
 
 ### Tier 3: Version-Aware Agent Refactoring (Optional Deep Pass)
 

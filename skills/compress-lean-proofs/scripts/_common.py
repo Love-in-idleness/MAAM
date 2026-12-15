@@ -135,6 +135,51 @@ def _toolchain_to_elan_dir(toolchain_spec: str) -> str:
     return toolchain_spec.strip().replace("/", "--").replace(":", "---")
 
 
+_LAKE_ENV_CACHE: dict[tuple[str, str], list[str]] = {}
+_LAKE_SRCDIR_TOML_RE = re.compile(r'^\s*srcDir\s*=\s*"([^"]+)"', re.MULTILINE)
+_LAKE_SRCDIR_LEAN_RE = re.compile(r'srcDir\s*:=\s*"([^"]+)"')
+
+
+def find_lake_root(start: Path | None) -> Path | None:
+    """Walk upward from `start` to locate a Lake project root (lakefile.toml / lakefile.lean)."""
+    if start is None:
+        return None
+    cur = Path(start).resolve()
+    if cur.is_file():
+        cur = cur.parent
+    for directory in (cur, *cur.parents):
+        if (directory / "lakefile.toml").is_file() or (directory / "lakefile.lean").is_file():
+            return directory
+    return None
+
+
+def detect_lake_src_dirs(project_root: Path | None) -> list[Path]:
+    """Return candidate Lean source roots for a standalone or Lake project (honoring srcDir)."""
+    if project_root is None:
+        return []
+    root = Path(project_root).resolve()
+    lake_root = find_lake_root(root)
+    candidates: list[Path] = [root]
+    if lake_root is not None:
+        if lake_root not in candidates:
+            candidates.append(lake_root)
+        toml_file = lake_root / "lakefile.toml"
+        lean_file = lake_root / "lakefile.lean"
+        if toml_file.is_file():
+            text = toml_file.read_text(encoding="utf-8", errors="ignore")
+            for match in _LAKE_SRCDIR_TOML_RE.finditer(text):
+                src_dir = (lake_root / match.group(1)).resolve()
+                if src_dir.is_dir() and src_dir not in candidates:
+                    candidates.append(src_dir)
+        elif lean_file.is_file():
+            text = lean_file.read_text(encoding="utf-8", errors="ignore")
+            for match in _LAKE_SRCDIR_LEAN_RE.finditer(text):
+                src_dir = (lake_root / match.group(1)).resolve()
+                if src_dir.is_dir() and src_dir not in candidates:
+                    candidates.append(src_dir)
+    return candidates
+
+
 def resolve_lean(lean: str | None = None, *, project_root: Path | None = None) -> tuple[str, dict]:
     """Resolve a Lean executable and report its parsed semantic version."""
     env_override: dict[str, str] = {}
@@ -147,14 +192,20 @@ def resolve_lean(lean: str | None = None, *, project_root: Path | None = None) -
         else:
             executable = shutil.which(lean)
     elif project_root is not None:
-        tc_file = Path(project_root) / "lean-toolchain"
-        if tc_file.is_file():
-            tc_spec = tc_file.read_text(encoding="utf-8").strip()
-            if tc_spec:
-                env_override["ELAN_TOOLCHAIN"] = tc_spec
-                elan_bin = Path.home() / ".elan" / "toolchains" / _toolchain_to_elan_dir(tc_spec) / "bin" / "lean"
-                if elan_bin.is_file():
-                    executable = str(elan_bin)
+        search_roots = [Path(project_root).resolve()]
+        lake_root = find_lake_root(project_root)
+        if lake_root is not None and lake_root not in search_roots:
+            search_roots.append(lake_root)
+        for tc_dir in search_roots:
+            tc_file = tc_dir / "lean-toolchain"
+            if tc_file.is_file():
+                tc_spec = tc_file.read_text(encoding="utf-8").strip()
+                if tc_spec:
+                    env_override["ELAN_TOOLCHAIN"] = tc_spec
+                    elan_bin = Path.home() / ".elan" / "toolchains" / _toolchain_to_elan_dir(tc_spec) / "bin" / "lean"
+                    if elan_bin.is_file():
+                        executable = str(elan_bin)
+                    break
     if executable is None:
         executable = shutil.which("lean")
     if executable is None:
@@ -193,22 +244,122 @@ def resolve_lean(lean: str | None = None, *, project_root: Path | None = None) -
     return executable, info
 
 
-def detect_lake_search_paths(project_root: Path | None) -> list[str]:
-    """Discover existing .lake build lib directories without invoking lake."""
+def _probe_lake_env_paths(lake_root: Path, *, lean_info: dict | None = None, timeout: float = 15.0) -> tuple[list[str], bool]:
+    """Query `lake env printenv LEAN_PATH` once per (lake_root, lake_bin) and cache results."""
+    lake_bin: str | None = None
+    if lean_info and lean_info.get("executable"):
+        sibling = Path(lean_info["executable"]).resolve().parent / "lake"
+        if sibling.is_file():
+            lake_bin = str(sibling)
+    if lake_bin is None:
+        lake_bin = shutil.which("lake")
+    if lake_bin is None:
+        return [], False
+
+    cache_key = (str(lake_root), lake_bin)
+    if cache_key in _LAKE_ENV_CACHE:
+        return list(_LAKE_ENV_CACHE[cache_key]), True
+
+    env = dict(os.environ)
+    if lean_info and lean_info.get("env_override"):
+        env.update(lean_info["env_override"])
+    try:
+        proc = subprocess.run(
+            [lake_bin, "env", "printenv", "LEAN_PATH"],
+            cwd=lake_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        _LAKE_ENV_CACHE[cache_key] = []
+        return [], False
+
+    if proc.returncode != 0 or not proc.stdout.strip():
+        _LAKE_ENV_CACHE[cache_key] = []
+        return [], False
+
+    found: list[str] = []
+    for entry in proc.stdout.strip().split(os.pathsep):
+        cleaned = entry.strip()
+        if cleaned and Path(cleaned).is_dir() and cleaned not in found:
+            found.append(cleaned)
+    _LAKE_ENV_CACHE[cache_key] = found
+    return list(found), True
+
+
+def detect_lake_search_paths(
+    project_root: Path | None,
+    *,
+    lean_info: dict | None = None,
+    use_lake_env: bool = True,
+    lake_timeout: float = 15.0,
+) -> list[str]:
+    """Discover Lake `.olean` search paths via `lake-manifest.json`, `.lake/`, and cached `lake env`."""
     if project_root is None:
         return []
     root = Path(project_root).resolve()
+    lake_root = find_lake_root(root) or root
     paths: list[str] = []
-    main_lib = root / ".lake" / "build" / "lib" / "lean"
-    if main_lib.is_dir():
-        paths.append(str(main_lib))
-    pkgs_dir = root / ".lake" / "packages"
-    if pkgs_dir.is_dir():
-        for pkg in sorted(pkgs_dir.iterdir()):
-            pkg_lib = pkg / ".lake" / "build" / "lib" / "lean"
-            if pkg_lib.is_dir():
-                paths.append(str(pkg_lib))
+
+    def _add(p: Path) -> None:
+        if p.is_dir():
+            s = str(p.resolve())
+            if s not in paths:
+                paths.append(s)
+
+    if use_lake_env and ((lake_root / "lakefile.toml").is_file() or (lake_root / "lakefile.lean").is_file()):
+        env_paths, _ = _probe_lake_env_paths(lake_root, lean_info=lean_info, timeout=lake_timeout)
+        for ep in env_paths:
+            if ep not in paths:
+                paths.append(ep)
+
+    _add(lake_root / ".lake" / "build" / "lib" / "lean")
+
+    packages_dir = lake_root / ".lake" / "packages"
+    manifest_file = lake_root / "lake-manifest.json"
+    if manifest_file.is_file():
+        try:
+            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+            if isinstance(manifest, dict):
+                if isinstance(manifest.get("packagesDir"), str) and manifest["packagesDir"].strip():
+                    packages_dir = (lake_root / manifest["packagesDir"]).resolve()
+                for pkg in manifest.get("packages", []):
+                    if isinstance(pkg, dict) and pkg.get("type") == "path" and isinstance(pkg.get("dir"), str):
+                        dep_root = (lake_root / pkg["dir"]).resolve()
+                        _add(dep_root / ".lake" / "build" / "lib" / "lean")
+                        _add(dep_root)
+        except (OSError, ValueError):
+            pass
+
+    if packages_dir.is_dir():
+        for pkg in sorted(packages_dir.iterdir()):
+            _add(pkg / ".lake" / "build" / "lib" / "lean")
     return paths
+
+
+def inspect_lake_project(
+    project_root: Path | None,
+    *,
+    lean_info: dict | None = None,
+    use_lake_env: bool = True,
+) -> dict:
+    """Summarize detected Lake project configuration for receipt provenance."""
+    lake_root = find_lake_root(project_root)
+    if lake_root is None:
+        return {"detected": False, "lake_root": None, "config_file": None, "src_dirs": [], "search_paths": []}
+    cfg = "lakefile.toml" if (lake_root / "lakefile.toml").is_file() else "lakefile.lean"
+    search_paths = detect_lake_search_paths(lake_root, lean_info=lean_info, use_lake_env=use_lake_env)
+    return {
+        "detected": True,
+        "lake_root": str(lake_root),
+        "config_file": cfg,
+        "src_dirs": [str(p) for p in detect_lake_src_dirs(project_root)],
+        "search_paths": search_paths,
+        "use_lake_env": use_lake_env,
+    }
 
 
 def measure_payload(sources: dict[str, bytes]) -> dict:

@@ -49,7 +49,8 @@ class CoreAndIndexRegressionTests(unittest.TestCase):
                 [sys.executable, "-I", "-c",
                  "import sys; sys.path.insert(0, sys.argv[1]); "
                  "import maam.common, maam.compression, maam.precompression, "
-                 "maam.lake_project, maam.cross_paper_reuse, maam.ablation",
+                 "maam.lake_project, maam.external_discovery, maam.external_audit, "
+                 "maam.external_accounting, maam.cross_paper_reuse, maam.ablation",
                  temp],
                 capture_output=True, text=True, check=False,
             )
@@ -57,7 +58,16 @@ class CoreAndIndexRegressionTests(unittest.TestCase):
 
     def test_modern_evaluation_layer_has_no_reverse_dependency_on_legacy_modules(self):
         forbidden = {"migration", "theory"}
-        for name in ("common.py", "compression.py", "precompression.py", "lake_project.py", "cross_paper_reuse.py"):
+        for name in (
+            "common.py",
+            "compression.py",
+            "precompression.py",
+            "lake_project.py",
+            "external_discovery.py",
+            "external_audit.py",
+            "external_accounting.py",
+            "cross_paper_reuse.py",
+        ):
             tree = ast.parse((ROOT / "maam" / name).read_text(encoding="utf-8"), filename=name)
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom) and node.level >= 1:

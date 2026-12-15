@@ -16,7 +16,7 @@ U(u) = \sum_v w(u, v)\,U(v), \qquad U(g) = 1 \quad (g \text{ 为原始节点}).
 
 - 通用 JSON 语料接口拒绝含环数据。
 - 独立的 Mathlib 全库复现管线按论文先收缩强连通分量（SCC），删除内部边、合并外部重数，并记录分量大小（这是图统计约定，不表示把递归程序展开成有限字符串）。
-- 整包压缩计量（[COMPRESSED_PACKAGES.md](COMPRESSED_PACKAGES.md)）是使用规范 JSON 与标准库压缩器（`zlib`/`bzip2`）的独立工具，不替代下述论文指标。
+- 整包压缩计量（[COMPRESSED_PACKAGES.md](archive/COMPRESSED_PACKAGES.md)）是使用规范 JSON 与标准库压缩器（`zlib`/`bzip2`）的独立工具，不替代下述论文指标。
 
 ## 论文指标（[ABFM §5](https://arxiv.org/html/2603.20396v1#S5)）
 

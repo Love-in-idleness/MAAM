@@ -10,7 +10,7 @@ Under the same background library, original-goal coverage, and correctness requi
 
 - **Success criterion**: A trustworthy, computable comparison — a candidate win is **not** required. Smaller, equal, larger, and insufficient-evidence outcomes are all valid conclusions.
 - **Boundary**: AI usability and comprehension effects are reported separately and remain unknown unless backed by dedicated evidence.
-- **Lineage**: Follows the strategy review ([METHOD_REUSE_REVIEW.md](METHOD_REUSE_REVIEW.md)) and preserves the semantic, correctness, proof-retention, and full-cost rules from [METHOD_RESEARCH_DESIGN.md](METHOD_RESEARCH_DESIGN.md). Historical trial plans do not grant new API call budgets.
+- **Lineage**: Follows the strategy review ([METHOD_REUSE_REVIEW.md](archive/METHOD_REUSE_REVIEW.md)) and preserves the semantic, correctness, proof-retention, and full-cost rules from [METHOD_RESEARCH_DESIGN.md](archive/METHOD_RESEARCH_DESIGN.md). Historical trial plans do not grant new API call budgets.
 
 ## Comparison Objects and Full-Cost Accounting
 
@@ -42,7 +42,7 @@ D_B = K ∪ P ∪ H_B ∪ Π_B
 
 ## Baselines, Proof Selection, and Evidence Limits
 
-- **Baseline preparation**: Follow [BASELINE_PREPARATION.md](BASELINE_PREPARATION.md). Existing lemmas, automation, helpers, and ordinary cleanup are executed, logged, and frozen within declared bounds. Causal attribution additionally requires matched continued-search opportunities after freezing; otherwise comparisons are descriptive only.
+- **Baseline preparation**: Follow [BASELINE_PREPARATION.md](archive/BASELINE_PREPARATION.md). Existing lemmas, automation, helpers, and ordinary cleanup are executed, logged, and frozen within declared bounds. Causal attribution additionally requires matched continued-search opportunities after freezing; otherwise comparisons are descriptive only.
 - **Strict-shorter retention**: Verified originals are always kept. Replace a goal's selected proof only when the goal matches, verification succeeds, and complete `Proof` source tokens strictly decrease; otherwise retain the original and its imports. Fix per-goal selection before compression rather than cherry-picking combinations by compressed size.
 - **Modularity & dependencies**: Longer modular artifacts may remain as fully charged candidate tools without replacing originals. Named lemma dependencies establish explicit references, while inline proofs remain valid. Existence certificates support reasoning without automatically providing executable constructions.
 - **Interpretive limits**: `ΔC > 0` means storage savings for this fixed portfolio and encoding only. It does **not** establish easier AI comprehension, better method selection, mathematical importance, or unseen-task transfer.

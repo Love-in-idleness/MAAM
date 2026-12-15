@@ -11,10 +11,11 @@
 1. **管道一：证明压缩生产管线（`skills/compress-lean-proofs/`）**
    - 接收已有已核验的 Lean 4 证明（通用 `.lean` 文件、外部 Lake 仓库、MAAM 套件归档，或隔离的成组 Worker 请求）。
    - 以独立内核核验器 `lean/VerifyEquiv.lean` 执行 Challenge-Solution 等价门禁（固定归一化定理签名、宇宙层级参数与三类分层公理），不再使用阻碍迭代的 Python 源码自校验锁。
+   - 自动探测 Lake 工程环境（识别 `lakefile.toml`/`lakefile.lean`、自定义 `srcDir`、`lake-manifest.json` 路径依赖、`lean-toolchain` 及缓存式 `lake env printenv LEAN_PATH`，可用 `--no-lake-env` 关闭）。
    - 按四层可组合流程推进：
      - **Tier 0（基线冻结）**：隔离编译基线并冻结 `challenge.json`。
      - **Tier 1（零 LLM 符号清洗）**：基于内核真实可达图的死声明裁剪（Tree-Shaking）、冗余 `import` 收敛、Lean 原生 `unusedVariables`/`unusedTactic` 诊断提取、死 `have` 删除、`compact_local` 与确定性局部策略模式（`simpa`、单行 `by exact` 脱壳、连续 `intro` 合并）。
-     - **Tier 2（跨模块共享引理抽取）**：借助 `lean/RefactorSites.lean` 聚类 alpha-等价外层 `have`，抽取共享辅助模块、剪除失活前置绑定，并强制核验共享引理至少被两个不同目标可达。
+     - **Tier 2（跨模块共享引理抽取 + Lean 4.22+ `grind` 自动收敛）**：借助 `lean/RefactorSites.lean` 聚类 alpha-等价外层 `have`，抽取共享辅助模块、剪除失活前置绑定、强制核验至少被两个不同目标可达并固化 `exact?` 的 `Try this:` 项；在 Lean >= 4.22.0 上自动对冗长目标与长 `have` 块尝试内核核验的 `by grind` 收敛（可用 `--no-grind` 关闭）。
      - **Tier 3（版本感知 Agent 深度重构）**：按 Lean 版本过滤策略库（如 Lean >= 4.22 可用 `grind`），支持 `compact` / `modular` / `fast` 三种目标模式及可选 `lean-lsp-mcp` 实时反馈，改完后一律通过 `compress_pipeline.py verify` 门禁。
      - **Tier 4（单向只读交接）**：输出 `compression-receipt.json`、核验后的 `compressed/` 源码，以及可供下游直接消费的 `study.json`。
 2. **管道二：指标评价与整包核算管线（`python -m maam`）**

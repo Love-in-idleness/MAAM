@@ -15,6 +15,8 @@ from _common import (
     CompressionError,
     SKILL_NAME,
     SKILL_VERSION,
+    detect_lake_src_dirs,
+    inspect_lake_project,
     module_to_relpath,
     resolve_lean,
     strategy_hints_for_version,
@@ -32,13 +34,20 @@ def load_project_sources(
     background_modules: list[str] | None = None,
 ) -> dict[str, bytes]:
     root = Path(project_dir).resolve()
+    search_roots = detect_lake_src_dirs(root)
     all_mods = list(dict.fromkeys([*(background_modules or []), *modules]))
     sources: dict[str, bytes] = {}
     for mod in all_mods:
-        path = root / module_to_relpath(mod)
-        if not path.is_file():
-            raise CompressionError(f"Lean source file not found for module {mod}: {path}")
-        sources[mod] = path.read_bytes()
+        rel = module_to_relpath(mod)
+        found: Path | None = None
+        for base in search_roots:
+            candidate = base / rel
+            if candidate.is_file():
+                found = candidate
+                break
+        if found is None:
+            raise CompressionError(f"Lean source file not found for module {mod}: {root / rel}")
+        sources[mod] = found.read_bytes()
     return sources
 
 
@@ -54,9 +63,11 @@ def scan_portfolio(
     allowed_module_prefixes: list[str] | None = None,
     declared_assumption_axioms: list[str] | None = None,
     declared_assumption_prefixes: list[str] | None = None,
+    use_lake_env: bool = True,
 ) -> dict:
     """Compile and audit baseline sources, then summarize Tier 1–3 compression opportunities."""
     _, lean_info = resolve_lean(lean, project_root=project_root)
+    lake_info = inspect_lake_project(project_root, lean_info=lean_info, use_lake_env=use_lake_env)
     bg_set = set(background_modules or [])
 
     def _run(work_path: Path) -> dict:
@@ -71,6 +82,7 @@ def scan_portfolio(
             declared_assumption_axioms=declared_assumption_axioms,
             declared_assumption_prefixes=declared_assumption_prefixes,
             inspect_sites=True,
+            use_lake_env=use_lake_env,
         )
         if verified["status"] != "verified":
             return {
@@ -168,6 +180,7 @@ def scan_portfolio(
             "skill_version": SKILL_VERSION,
             "status": "scanned",
             "lean": {k: v for k, v in lean_info.items() if k != "env_override"},
+            "lake": lake_info,
             "metrics": verified["metrics"],
             "axioms": audit["axioms"],
             "challenge": challenge,

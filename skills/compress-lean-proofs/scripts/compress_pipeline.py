@@ -27,6 +27,7 @@ from _common import (
     SKILL_NAME,
     SKILL_VERSION,
     format_imports,
+    inspect_lake_project,
     measure_payload,
     module_to_relpath,
     read_json,
@@ -38,7 +39,13 @@ from _common import (
     write_json,
 )
 from extract_shared import apply_shared, shared_candidates, verify_shared_reachability
-from local_rewrites import apply_all_local_patterns, compact_local, line_indent, splice_bytes
+from local_rewrites import (
+    apply_all_local_patterns,
+    compact_local,
+    line_indent,
+    replace_theorem_proof_with_grind,
+    splice_bytes,
+)
 from scan_sites import load_project_sources, scan_portfolio
 from tree_shake import (
     candidate_redundant_imports,
@@ -216,18 +223,22 @@ def run_compression(
     mode: str = "compact",
     max_shared: int = 2,
     try_exact_reproof: bool = True,
+    try_grind: bool = True,
+    max_grind_sites: int = 2,
+    use_lake_env: bool = True,
     allowed_module_prefixes: list[str] | None = None,
     declared_assumption_axioms: list[str] | None = None,
     declared_assumption_prefixes: list[str] | None = None,
     shared_module: str = SHARED_MODULE_DEFAULT,
     study_id: str = "compressed-proof-portfolio",
 ) -> dict:
-    """Execute Tier 0 -> Tier 1 -> Tier 2 automated proof compression with full audit trail."""
+    """Execute Tier 0 -> Tier 1 -> Tier 2 (including Lean 4.22+ grind) automated proof compression."""
     work = Path(workdir).resolve()
     work.mkdir(parents=True, exist_ok=False)
     bg_modules = list(dict.fromkeys(background_modules or []))
     bg_set = set(bg_modules)
     _, lean_info = resolve_lean(lean, project_root=project_root)
+    lake_info = inspect_lake_project(project_root, lean_info=lean_info, use_lake_env=use_lake_env)
 
     attempts: dict[str, dict] = {}
     verified_routes: dict[str, dict] = {}
@@ -258,6 +269,7 @@ def run_compression(
             declared_assumption_axioms=declared_assumption_axioms,
             declared_assumption_prefixes=declared_assumption_prefixes,
             inspect_sites=inspect,
+            use_lake_env=use_lake_env,
         )
         summary = {
             "label": label,
@@ -586,6 +598,116 @@ def run_compression(
                             current_res = verified_routes["tier2-reprove-concrete"]
                             current_sources = concrete_sources
 
+    # ---- Tier 2C (Lean >= 4.22.0): Kernel-verified `grind` proof collapse ----
+    if try_grind and mode != "fast" and lean_info.get("supports_grind"):
+        grind_idx = 0
+        # 1) Try whole-target proof collapse (`:= by grind`) per audited target.
+        for mod, tnames in targets_by_mod.items():
+            if mod in bg_set or mod not in current_sources:
+                continue
+            for tname in tnames:
+                text = current_sources[mod].decode("utf-8")
+                cand_text, ginfo = replace_theorem_proof_with_grind(text, tname)
+                if not ginfo.get("matched") or cand_text == text:
+                    continue
+                grind_idx += 1
+                lbl = f"tier2-grind-target-{grind_idx}"
+                cand_sources = {**current_sources, mod: cand_text.encode("utf-8")}
+                gres = check_candidate(
+                    lbl,
+                    cand_sources,
+                    current_audited,
+                    inspect=True,
+                    extra_meta={"grind_target": tname, "grind_info": ginfo},
+                )
+                if gres["status"] == "verified":
+                    if shared_module in current_audited:
+                        reach = verify_shared_reachability(gres["audit"]["declarations"], shared_module)
+                        reused_ok = len({t for ts in reach.values() for t in ts}) >= 2
+                        attempts[lbl]["shared_reachability"] = reach
+                        attempts[lbl]["verified_shared_reused"] = reused_ok
+                        verified_routes[lbl]["shared_reachability"] = reach
+                        verified_routes[lbl]["verified_shared_reused"] = reused_ok
+                    if _select_key(
+                        verified_routes[lbl], mode, baseline_tokens=baseline_tokens
+                    ) < _select_key(current_res, mode, baseline_tokens=baseline_tokens):
+                        current_label = lbl
+                        current_res = verified_routes[lbl]
+                        current_sources = cand_sources
+
+        # 2) Try bounded `by grind` collapse on longest remaining live `have` sites.
+        for site_try in range(max_grind_sites):
+            live_sites: list[tuple[str, str, dict]] = []
+            for mod, tnames in targets_by_mod.items():
+                if mod in bg_set or mod not in current_sources:
+                    continue
+                for tname in tnames:
+                    for s in current_res.get("sites", {}).get(tname, ()):
+                        if s["live"] and (s["stop"] - s["start"]) > 36:
+                            live_sites.append((mod, tname, s))
+            if not live_sites:
+                break
+            live_sites.sort(key=lambda item: item[2]["stop"] - item[2]["start"], reverse=True)
+            chosen = live_sites[site_try] if site_try < len(live_sites) else None
+            if chosen is None:
+                break
+            mod, tname, site = chosen
+            text = current_sources[mod].decode("utf-8")
+            indent_str = line_indent(text.encode("utf-8"), site["start"])
+            tactic = f"have {site['name']} : {site['type']} := by grind".replace(
+                "\n", "\n" + indent_str + "  "
+            )
+            if len(tactic.encode("utf-8")) >= site["stop"] - site["start"]:
+                continue
+            rewritten = splice_bytes(text, [(site, tactic)], require_have_prefix=True)
+            cand_sources = {**current_sources, mod: rewritten.encode("utf-8")}
+            lbl = f"tier2-grind-site-{site_try + 1}"
+            gres = check_candidate(
+                lbl,
+                cand_sources,
+                current_audited,
+                inspect=True,
+                extra_meta={"grind_target": tname, "grind_site": site["name"]},
+            )
+            if gres["status"] == "verified":
+                if shared_module in current_audited:
+                    reach = verify_shared_reachability(gres["audit"]["declarations"], shared_module)
+                    reused_ok = len({t for ts in reach.values() for t in ts}) >= 2
+                    attempts[lbl]["shared_reachability"] = reach
+                    attempts[lbl]["verified_shared_reused"] = reused_ok
+                    verified_routes[lbl]["shared_reachability"] = reach
+                    verified_routes[lbl]["verified_shared_reused"] = reused_ok
+                if _select_key(
+                    verified_routes[lbl], mode, baseline_tokens=baseline_tokens
+                ) < _select_key(current_res, mode, baseline_tokens=baseline_tokens):
+                    current_label = lbl
+                    current_res = verified_routes[lbl]
+                    current_sources = cand_sources
+
+        # If `grind` collapsed all callers of CompressedShared, drop unused shared module cleanly.
+        if shared_module in current_audited:
+            reach = verify_shared_reachability(current_res["audit"]["declarations"], shared_module)
+            if not any(reach.values()):
+                pruned_sources = {
+                    m: (remove_import_line(blob.decode("utf-8"), shared_module)[0].encode("utf-8") if m != shared_module else blob)
+                    for m, blob in current_sources.items()
+                    if m != shared_module
+                }
+                pruned_audited = [m for m in current_audited if m != shared_module]
+                pres = check_candidate(
+                    "tier2-grind-drop-unused-shared",
+                    pruned_sources,
+                    pruned_audited,
+                    inspect=True,
+                )
+                if pres["status"] == "verified" and _select_key(
+                    verified_routes["tier2-grind-drop-unused-shared"], mode, baseline_tokens=baseline_tokens
+                ) <= _select_key(current_res, mode, baseline_tokens=baseline_tokens):
+                    current_label = "tier2-grind-drop-unused-shared"
+                    current_res = verified_routes["tier2-grind-drop-unused-shared"]
+                    current_sources = pruned_sources
+                    current_audited = pruned_audited
+
     # Select best overall verified route according to requested mode.
     best_label = min(
         verified_routes, key=lambda lbl: _select_key(verified_routes[lbl], mode, baseline_tokens=baseline_tokens)
@@ -611,6 +733,7 @@ def run_compression(
         "status": "compressed_verified",
         "mode": mode,
         "lean": {k: v for k, v in lean_info.items() if k != "env_override"},
+        "lake": lake_info,
         "background_modules": bg_modules,
         "targets": [t["name"] for t in challenge_targets],
         "selected_route": best_label,
@@ -778,6 +901,7 @@ def verify_against_challenge(
     audited_modules: list[str] | None = None,
     lean: str | None = None,
     project_root: Path | None = None,
+    use_lake_env: bool = True,
 ) -> dict:
     """Verify manually/Agent-edited Lean modules against a frozen Challenge file (Tier 3 gate)."""
     challenge = read_json(challenge_path)
@@ -798,6 +922,7 @@ def verify_against_challenge(
         declared_assumption_axioms=challenge.get("declared_assumption_axioms"),
         declared_assumption_prefixes=challenge.get("declared_assumption_prefixes"),
         inspect_sites=True,
+        use_lake_env=use_lake_env,
     )
 
 
@@ -814,6 +939,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--maam-suite", type=Path, help="optional frozen MAAM suite JSON")
         p.add_argument("--archive-bundle", type=Path, help="archived baseline bundle JSON (with --maam-suite)")
         p.add_argument("--lean", help="explicit Lean executable path")
+        p.add_argument("--no-lake-env", action="store_true", help="skip `lake env printenv LEAN_PATH` auto-probing")
         p.add_argument("--study-id", default="compressed-proof-portfolio")
         p.add_argument("--output", type=Path, help="write a copy of JSON output to a new file")
         if cmd == "run":
@@ -821,6 +947,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--mode", choices=("compact", "modular", "fast"), default="compact")
             p.add_argument("--max-shared", type=int, default=2)
             p.add_argument("--no-exact-reproof", action="store_true")
+            p.add_argument("--no-grind", action="store_true", help="disable Lean >= 4.22 `by grind` proof collapse")
         else:
             p.add_argument("--workdir", type=Path, help="optional directory to keep scan artifacts")
 
@@ -830,6 +957,7 @@ def build_parser() -> argparse.ArgumentParser:
     pv.add_argument("--module", action="append", default=[], help="override audited modules (e.g., if shared helper added)")
     pv.add_argument("--workdir", required=True, type=Path)
     pv.add_argument("--lean", help="explicit Lean executable path")
+    pv.add_argument("--no-lake-env", action="store_true")
     pv.add_argument("--output", type=Path)
 
     pe = sub.add_parser("export-study", help="export a read-only study.json for `maam precompression`")
@@ -880,6 +1008,7 @@ def main(argv=None) -> int:
                     project_root=project_root,
                     workdir=args.workdir,
                     allowed_module_prefixes=allowed_prefixes,
+                    use_lake_env=not args.no_lake_env,
                 )
             else:
                 report = run_compression(
@@ -893,6 +1022,8 @@ def main(argv=None) -> int:
                     mode=args.mode,
                     max_shared=args.max_shared,
                     try_exact_reproof=not args.no_exact_reproof,
+                    try_grind=not args.no_grind,
+                    use_lake_env=not args.no_lake_env,
                     allowed_module_prefixes=allowed_prefixes,
                     study_id=study_id,
                 )
@@ -909,6 +1040,7 @@ def main(argv=None) -> int:
                 args.workdir,
                 audited_modules=args.module or None,
                 lean=args.lean,
+                use_lake_env=not args.no_lake_env,
             )
             if args.output:
                 write_json(args.output, report)

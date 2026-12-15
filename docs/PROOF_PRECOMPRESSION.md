@@ -2,7 +2,7 @@
 
 | 中文 | English |
 | --- | --- |
-| 新增[成组求证控制器](GROUPED_PROOF_SEARCH.md)：共同预压缩、冻结、控制与候选阶段，支持在整组中复用局部辅助引理并核验全部原目标。 | Added a grouped controller with shared preparation, freezing, control and treatment phases, local shared helpers and verification of every original goal. |
+| 新增[成组求证控制器](archive/GROUPED_PROOF_SEARCH.md)：共同预压缩、冻结、控制与候选阶段，支持在整组中复用局部辅助引理并核验全部原目标。 | Added a grouped controller with shared preparation, freezing, control and treatment phases, local shared helpers and verification of every original goal. |
 | 两种有限旧工具方法已可生成候选并自动执行，双方使用同样的响应与 Lean 预算上限。模型生成用量与外部信息隔离仍需另行计量。 | Two bounded existing-tool methods generate candidates automatically under equal response and Lean caps. Model usage and external information isolation require separate evidence. |
 
 
@@ -161,7 +161,7 @@ python scripts/check_precompression.py \
 | 包侧可选结果 233，完整建库 333，已建库复用 225。可选包侧的观测净差为 −60。 | Optional treatment costs 233 bytes, mandatory delivery 333 and installed reuse 225. The optional observed difference is −60. |
 | 这是核验与计量校准。自动发现、跨模块重写控制器和同预算模型实验仍待实现。 | This calibrates verification and accounting. Automatic discovery, a cross-module controller and matched-budget model experiments remain future work. |
 
-[任务迁移](MIGRATION_PROTOCOL.md)仍以单个固定目标的证明体为工作单元。[保留原证](RETAINED_COMPRESSION.md)继续保留其历史协议。完整路线入口可接受改变了中间陈述的源码组合，但调用方必须为全部目标提供核验。后续可添加成组请求、共享辅助模块生成、整组形式收据和匹配预算，将搜索结果接到这份计量协议。
+[任务迁移](MIGRATION_PROTOCOL.md)仍以单个固定目标的证明体为工作单元。[保留原证](archive/RETAINED_COMPRESSION.md)继续保留其历史协议。完整路线入口可接受改变了中间陈述的源码组合，但调用方必须为全部目标提供核验。后续可添加成组请求、共享辅助模块生成、整组形式收据和匹配预算，将搜索结果接到这份计量协议。
 
 Existing migration accepts a single fixed proof body, and retained-proof measurement preserves its historical protocol. Complete routes may change intermediate statements, with all targets verified externally. A later controller can add grouped requests, shared-helper generation, whole-goal receipts and matched budgets.
 

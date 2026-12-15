@@ -2,7 +2,7 @@
 
 | 中文 | English |
 | --- | --- |
-| 新增[成组求证控制器](GROUPED_PROOF_SEARCH.md)：共同预压缩、冻结、控制与候选阶段，支持在整组中复用局部辅助引理并核验全部原目标。 | Added a grouped controller with shared preparation, freezing, control and treatment phases, local shared helpers and verification of every original goal. |
+| 新增[成组求证控制器](archive/GROUPED_PROOF_SEARCH.md)：共同预压缩、冻结、控制与候选阶段，支持在整组中复用局部辅助引理并核验全部原目标。 | Added a grouped controller with shared preparation, freezing, control and treatment phases, local shared helpers and verification of every original goal. |
 | 两种有限旧工具方法已可生成候选并自动执行，双方使用同样的响应与 Lean 预算上限。模型生成用量与外部信息隔离仍需另行计量。 | Two bounded existing-tool methods generate candidates automatically under equal response and Lean caps. Model usage and external information isolation require separate evidence. |
 
 
@@ -131,8 +131,8 @@ Both rows charge the fixed candidate's 312 source tokens once; the second row is
 这些轨迹尚未显示净源码压缩收益；报告同时保留局部证明体与表达式大小，以免把不同成本口径强行合成一个排序。
 These traces have not shown a net source-compression gain; reports also retain local proof-body and expression sizes rather than forcing different cost conventions into one ranking.
 
-校验过的报告与工作流收据见 [results/migration](../results/migration/)；`python scripts/verify_results.py` 可重算账本并检查所有归档指纹，真实 Lean 重放由独立工作流完成。
-Verified reports and the workflow receipt are in [results/migration](../results/migration/); `python scripts/verify_results.py` replays accounting and checks archived fingerprints, while a separate workflow performs actual Lean replay.
+校验过的报告与工作流收据见 [results/migration](https://github.com/Love-in-idleness/MAAM/tree/archive/experiments/results/migration)；`python scripts/verify_results.py` 可重算账本并检查所有归档指纹，真实 Lean 重放由独立工作流完成。
+Verified reports and the workflow receipt are in [results/migration](https://github.com/Love-in-idleness/MAAM/tree/archive/experiments/results/migration); `python scripts/verify_results.py` replays accounting and checks archived fingerprints, while a separate workflow performs actual Lean replay.
 
 完整命令日志与各次尝试保存在保留 30 天的 CI 产物中，之后可用下述命令从已提交的证明源码重新生成。
 Complete command logs and attempts are retained in CI artifacts for 30 days and can subsequently be regenerated from committed proof sources with the command below.
@@ -143,14 +143,14 @@ Complete command logs and attempts are retained in CI artifacts for 30 days and 
 独立求解器各自只看到了 d02 的单任务请求与 skill，原始输入输出保存在 `skill_forward.json`；CI 用相同证明项重新绑定请求并检查，不能将它扩展解释为 20 个任务的自动求解表现。
 Each fresh worker saw only a task-local d02 request and the skill, with original inputs/outputs retained in `skill_forward.json`; CI rebinds and checks the same proof terms, which does not establish autonomous performance on all 20 tasks.
 
-新的 [独立上下文实验](INDEPENDENT_EXPERIMENT.md) 已在另一组 20 个冻结目标上运行 40 个全新求解上下文，两边均通过全部目标；40 份见证和 6 次基础设施失败的完整记录已保存，候选始终不变。
-The new [independent-context experiment](INDEPENDENT_EXPERIMENT.md) ran 40 fresh solving contexts on another 20 frozen goals, with both conditions passing every goal; complete records of 40 verified witnesses and six infrastructure failures are retained, with the candidate unchanged throughout.
+新的 [独立上下文实验](archive/INDEPENDENT_EXPERIMENT.md) 已在另一组 20 个冻结目标上运行 40 个全新求解上下文，两边均通过全部目标；40 份见证和 6 次基础设施失败的完整记录已保存，候选始终不变。
+The new [independent-context experiment](archive/INDEPENDENT_EXPERIMENT.md) ran 40 fresh solving contexts on another 20 frozen goals, with both conditions passing every goal; complete records of 40 verified witnesses and six infrastructure failures are retained, with the candidate unchanged throughout.
 
-该轮记录了冻结顺序、实际提示词和上下文标识，但精确模型版本、采样参数和生成 token 未取得；因此 M2 的生成预算公平性验收仍未完成，不能直接导出训练偏好。整包校准消融见 [包消融](PACKAGE_ABLATIONS.md)，下一步是 M3 多轮版本与新的冻结评价任务。
-That round records frozen order, actual prompts and context identifiers, but exact model revision, sampling and generation tokens were unavailable; M2 generation-budget fairness therefore remains unaccepted and no training preferences are exported directly. See [package ablations](PACKAGE_ABLATIONS.md) for calibration controls; next are M3 multi-round versions and fresh frozen evaluation tasks.
+该轮记录了冻结顺序、实际提示词和上下文标识，但精确模型版本、采样参数和生成 token 未取得；因此 M2 的生成预算公平性验收仍未完成，不能直接导出训练偏好。整包校准消融见 [包消融](archive/PACKAGE_ABLATIONS.md)，下一步是 M3 多轮版本与新的冻结评价任务。
+That round records frozen order, actual prompts and context identifiers, but exact model revision, sampling and generation tokens were unavailable; M2 generation-budget fairness therefore remains unaccepted and no training preferences are exported directly. See [package ablations](archive/PACKAGE_ABLATIONS.md) for calibration controls; next are M3 multi-round versions and fresh frozen evaluation tasks.
 
-后续已完成一次有父版本的 [复用校准](VERSION_EVOLUTION.md)，但尚无供应商计量或严格预留评价；上段保留的是当时的后续计划。
-A subsequent [parent-linked reuse calibration](VERSION_EVOLUTION.md) has been completed, but provider metering and strict held-out evaluation remain pending; the paragraph above preserves the earlier next-step plan.
+后续已完成一次有父版本的 [复用校准](archive/VERSION_EVOLUTION.md)，但尚无供应商计量或严格预留评价；上段保留的是当时的后续计划。
+A subsequent [parent-linked reuse calibration](archive/VERSION_EVOLUTION.md) has been completed, but provider metering and strict held-out evaluation remain pending; the paragraph above preserves the earlier next-step plan.
 
 引入新命题或对象时，应把定义、表示桥接、性质和推论一起放入候选清单，先在开发集修改，再冻结新版本；不能依据预留集反馈修改同一版本。
 When introducing a new proposition or object, include its definitions, representation bridges, properties and corollaries in the candidate manifest, revise on development tasks, then freeze a new version; reserved feedback must not alter that version.

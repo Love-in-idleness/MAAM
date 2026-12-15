@@ -20,6 +20,7 @@ import extract_shared
 import local_rewrites
 import pack_group_response
 import tree_shake
+import verify_portfolio
 from maam.precompression import compare_study
 
 
@@ -363,6 +364,75 @@ class SharedExtractionAndHandoffTests(unittest.TestCase):
             self.assertEqual(compress_pipeline._extract_try_this_term(d), "fun x => foo x")
             (d / "cmd-01.stdout").write_text("info: Try this: exact foo x y\n")
             self.assertEqual(compress_pipeline._extract_try_this_term(d), "foo x y")
+
+    def test_lake_auto_detection_srcdir_manifest_path_deps_and_caching(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dep = root / "SiblingLib"
+            (dep / ".lake/build/lib/lean").mkdir(parents=True)
+            proj = root / "AppProj"
+            (proj / "src/App").mkdir(parents=True)
+            (proj / ".lake/build/lib/lean").mkdir(parents=True)
+            (proj / "vendor_pkgs/Extra/.lake/build/lib/lean").mkdir(parents=True)
+            (proj / "lakefile.toml").write_text('name = "App"\nsrcDir = "src"\n', encoding="utf-8")
+            (proj / "lake-manifest.json").write_text(
+                json.dumps({
+                    "version": "1.1.0",
+                    "packagesDir": "vendor_pkgs",
+                    "packages": [{"type": "path", "name": "SiblingLib", "dir": "../SiblingLib"}],
+                }),
+                encoding="utf-8",
+            )
+            (proj / "src/App/Main.lean").write_text("theorem ok : True := trivial\n", encoding="utf-8")
+
+            # Passing nested src/App discovers parent Lake root and srcDir automatically.
+            self.assertEqual(_common.find_lake_root(proj / "src/App"), proj.resolve())
+            src_dirs = _common.detect_lake_src_dirs(proj)
+            self.assertIn((proj / "src").resolve(), src_dirs)
+            loaded = compress_pipeline.load_project_sources(proj, ["App.Main"])
+            self.assertIn("App.Main", loaded)
+
+            paths = _common.detect_lake_search_paths(proj, use_lake_env=False)
+            self.assertIn(str((proj / ".lake/build/lib/lean").resolve()), paths)
+            self.assertIn(str((proj / "vendor_pkgs/Extra/.lake/build/lib/lean").resolve()), paths)
+            self.assertIn(str((dep / ".lake/build/lib/lean").resolve()), paths)
+
+    def test_replace_theorem_proof_with_grind_rewrites_verbose_body_and_preserves_neighbors(self):
+        src = (
+            "namespace Demo\n"
+            "theorem verbose_eq (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by\n"
+            "  have s1 : a = b := h1\n"
+            "  have s2 : b = c := h2\n"
+            "  exact Eq.trans s1 s2\n\n"
+            "theorem untouched : True := trivial\n"
+            "end Demo\n"
+        )
+        updated, info = local_rewrites.replace_theorem_proof_with_grind(src, "Demo.verbose_eq")
+        self.assertTrue(info["matched"])
+        self.assertIn("theorem verbose_eq (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by grind\n", updated)
+        self.assertIn("theorem untouched : True := trivial\n", updated)
+        # Re-applying to an already `by grind` theorem is a no-op.
+        again, info2 = local_rewrites.replace_theorem_proof_with_grind(updated, "Demo.verbose_eq")
+        self.assertFalse(info2["matched"])
+        self.assertEqual(again, updated)
+
+    def test_symlink_prebuilt_siblings_exposes_only_non_source_oleans(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            lake_lib = root / "lake_lib"
+            (lake_lib / "MyLib").mkdir(parents=True)
+            (lake_lib / "MyLib" / "Prebuilt.olean").write_bytes(b"prebuilt")
+            (lake_lib / "MyLib" / "Target.olean").write_bytes(b"stale-target")
+            (lake_lib / "OtherLib").mkdir(parents=True)
+            (lake_lib / "OtherLib" / "Keep.olean").write_bytes(b"other")
+
+            artifact = root / "artifact"
+            (artifact / "MyLib").mkdir(parents=True)
+            verify_portfolio._symlink_prebuilt_siblings(artifact, [str(lake_lib)], {"MyLib.Target"})
+
+            self.assertTrue((artifact / "MyLib" / "Prebuilt.olean").is_symlink())
+            self.assertFalse((artifact / "MyLib" / "Target.olean").exists())
+            self.assertFalse((artifact / "OtherLib" / "Keep.olean").exists())
 
 
 if __name__ == "__main__":

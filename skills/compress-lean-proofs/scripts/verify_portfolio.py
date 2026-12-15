@@ -34,6 +34,47 @@ from local_rewrites import parse_lean_diagnostics
 ENTRY_MODULE = "CompressVerifyEntry"
 
 
+def _symlink_prebuilt_siblings(
+    artifact: Path,
+    lake_paths: list[str],
+    source_modules: set[str],
+) -> None:
+    """Expose prebuilt sibling `.olean`s sharing a root package namespace with `source_modules`.
+
+    Lean 4 resolves module `Pkg.Foo` by finding the first `LEAN_PATH` entry containing
+    directory `Pkg/` (or `Pkg.olean`). When `artifact` holds `Pkg/Bar.lean`, it shadows
+    `Pkg/Foo.olean` in `.lake/build/lib/lean`. Symlinking prebuilt non-source `.olean`
+    files under shared root namespaces avoids recompiling unchanged Lake modules while
+    still forcing every module in `source_modules` to compile freshly.
+    """
+    source_roots = {m.split(".")[0] for m in source_modules}
+    source_rel_oleans = {module_to_relpath(m).with_suffix(".olean") for m in source_modules}
+    for lp in lake_paths:
+        base = Path(lp)
+        if not base.is_dir():
+            continue
+        for pkg_root in source_roots:
+            # Handle root module `Pkg.olean` if not being freshly compiled.
+            root_olean = base / f"{pkg_root}.olean"
+            rel_root = Path(f"{pkg_root}.olean")
+            if root_olean.is_file() and rel_root not in source_rel_oleans:
+                dest_root = artifact / rel_root
+                if not dest_root.exists():
+                    dest_root.symlink_to(root_olean)
+            # Handle sibling modules inside `Pkg/**/*.olean`.
+            pkg_dir = base / pkg_root
+            if not pkg_dir.is_dir():
+                continue
+            for olean in pkg_dir.rglob("*.olean"):
+                rel = olean.relative_to(base)
+                if rel in source_rel_oleans:
+                    continue
+                dest = artifact / rel
+                if not dest.exists():
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.symlink_to(olean)
+
+
 def verify_modules(
     sources: dict[str, bytes],
     *,
@@ -53,6 +94,7 @@ def verify_modules(
     per_command_timeout: float = 120.0,
     total_timeout: float = 300.0,
     extra_lean_paths: list[str] | None = None,
+    use_lake_env: bool = True,
 ) -> dict:
     """Compile `sources` in isolation and run VerifyEquiv.lean (+ optional RefactorSites.lean)."""
     artifact = Path(artifact_dir).resolve()
@@ -84,10 +126,16 @@ def verify_modules(
         dest.write_bytes(blob)
 
     search_paths = [str(artifact)]
+    lake_paths: list[str] = []
     if extra_lean_paths:
         search_paths.extend(extra_lean_paths)
+        lake_paths.extend(extra_lean_paths)
     if project_root is not None:
-        search_paths.extend(detect_lake_search_paths(project_root))
+        detected = detect_lake_search_paths(project_root, lean_info=lean_info, use_lake_env=use_lake_env)
+        search_paths.extend(detected)
+        lake_paths.extend(detected)
+    if lake_paths:
+        _symlink_prebuilt_siblings(artifact, lake_paths, set(all_sources))
 
     env = dict(os.environ)
     env.update(lean_info["env_override"])

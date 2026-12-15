@@ -211,3 +211,155 @@ def parse_lean_diagnostics(output_text: str) -> dict:
         "unused_variables": unused_variables,
         "other_warnings": other_warnings,
     }
+
+
+_THM_HEADER_RE = re.compile(
+    r"^(?P<indent>[ \t]*)(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe)\s+)*"
+    r"(?:theorem|lemma)\s+(?P<name>[A-Za-z_][A-Za-z0-9_.']*)\b"
+)
+_TOP_DECL_STARTERS = (
+    "theorem ", "lemma ", "def ", "abbrev ", "private ", "protected ",
+    "noncomputable ", "unsafe ", "end ", "end\n", "end\r", "namespace ",
+    "section ", "section\n", "section\r", "structure ", "inductive ",
+    "class ", "instance ", "axiom ", "example ", "open ", "set_option ",
+    "attribute ", "@[", "#", "/--", "mutual", "variable ", "universe ",
+)
+
+
+def _find_top_level_assign(text: str, start: int) -> int:
+    """Locate the `:=` delimiter of a declaration header starting at `start`."""
+    depth = 0
+    in_str = False
+    in_line_comment = False
+    block_comment = 0
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if in_line_comment:
+            if ch == "\n":
+                in_line_comment = False
+            i += 1
+            continue
+        if block_comment > 0:
+            if ch == "/" and nxt == "-":
+                block_comment += 1
+                i += 2
+            elif ch == "-" and nxt == "/":
+                block_comment -= 1
+                i += 2
+            else:
+                i += 1
+            continue
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == "-" and nxt == "-":
+            in_line_comment = True
+            i += 2
+            continue
+        if ch == "/" and nxt == "-":
+            block_comment = 1
+            i += 2
+            continue
+        if ch == '"':
+            in_str = True
+            i += 1
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}" and depth > 0:
+            depth -= 1
+        elif depth == 0 and ch == ":" and nxt == "=":
+            return i
+        i += 1
+    return -1
+
+
+def replace_theorem_proof_with_grind(
+    text: str,
+    decl_name: str,
+    *,
+    min_body_bytes: int = 24,
+) -> tuple[str, dict]:
+    """Generate a candidate replacing a verbose theorem/lemma proof body with `by grind`.
+
+    Intended only for Lean >= 4.22.0 and always gated downstream by VerifyEquiv.lean.
+    """
+    short = decl_name.split(".")[-1]
+    lines = text.splitlines(keepends=True)
+    offsets: list[int] = []
+    pos = 0
+    for ln in lines:
+        offsets.append(pos)
+        pos += len(ln)
+
+    in_block_comment = 0
+    for idx, line in enumerate(lines):
+        # Track simple block comment nesting across lines.
+        if in_block_comment > 0:
+            in_block_comment += line.count("/-") - line.count("-/")
+            if in_block_comment < 0:
+                in_block_comment = 0
+            continue
+        stripped = line.lstrip(" \t")
+        if stripped.startswith("/-"):
+            in_block_comment = line.count("/-") - line.count("-/")
+            continue
+        match = _THM_HEADER_RE.match(line)
+        if not match:
+            continue
+        found_name = match["name"]
+        if found_name != short and found_name != decl_name and not decl_name.endswith("." + found_name):
+            continue
+
+        decl_indent = len(match["indent"])
+        assign_idx = _find_top_level_assign(text, offsets[idx])
+        if assign_idx < 0:
+            continue
+
+        # Find end of declaration block: first subsequent top-level line at <= decl_indent.
+        assign_line_idx = idx
+        while assign_line_idx + 1 < len(lines) and offsets[assign_line_idx + 1] <= assign_idx:
+            assign_line_idx += 1
+
+        end_line_idx = len(lines)
+        for j in range(assign_line_idx + 1, len(lines)):
+            cand = lines[j]
+            cand_stripped = cand.lstrip(" \t")
+            if not cand_stripped or cand_stripped.startswith("--"):
+                continue
+            cand_indent = len(cand) - len(cand_stripped)
+            if cand_indent <= decl_indent and (
+                cand_stripped in ("end", "section", "mutual")
+                or any(cand_stripped.startswith(kw) for kw in _TOP_DECL_STARTERS)
+            ):
+                end_line_idx = j
+                break
+
+        # Trim trailing blank lines from the replaced slice so spacing between decls is preserved.
+        body_end_line = end_line_idx
+        while body_end_line > assign_line_idx + 1 and not lines[body_end_line - 1].strip():
+            body_end_line -= 1
+        end_offset = offsets[body_end_line] if body_end_line < len(lines) else len(text)
+        body_raw = text[assign_idx + 2 : end_offset]
+        body_norm = " ".join(body_raw.split())
+        if body_norm == "by grind" or len(body_raw.strip().encode("utf-8")) < min_body_bytes:
+            return text, {"matched": False, "decl": decl_name, "reason": "body already compact or uses grind"}
+
+        trailing_nl = "\n" if text[assign_idx + 2 : end_offset].endswith("\n") else ""
+        candidate = text[: assign_idx + 2] + " by grind" + trailing_nl + text[end_offset:]
+        return candidate, {
+            "matched": True,
+            "decl": decl_name,
+            "line": idx + 1,
+            "original_body_bytes": len(body_raw.strip().encode("utf-8")),
+        }
+
+    return text, {"matched": False, "decl": decl_name, "reason": "theorem header not found"}
