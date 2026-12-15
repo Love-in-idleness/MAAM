@@ -2,7 +2,7 @@
 
 [简体中文](EXTERNAL_REUSE.zh-CN.md) | [Reuse & Compression Objective](REUSE_COMPRESSION_OBJECTIVE.md)
 
-MAAM is no longer limited to a single Mathlib snapshot or Lean 4.24.0. This guide documents the multi-repository Lake adapter ([maam/lake_project.py](../maam/lake_project.py)), the stratified kernel auditor ([maam/ExternalAudit.lean](../maam/ExternalAudit.lean)), and the cross-paper theory-package reuse evaluator ([maam/cross_paper_reuse.py](../maam/cross_paper_reuse.py)).
+MAAM is no longer limited to a single Mathlib snapshot or Lean 4.24.0. This guide documents the multi-repository Lake adapter ([maam/lake_project.py](../maam/lake_project.py)), the unified DAG & stratified kernel auditor ([maam/KernelAudit.lean](../maam/KernelAudit.lean)), and the cross-paper theory-package reuse evaluator ([maam/cross_paper_reuse.py](../maam/cross_paper_reuse.py)).
 
 ## Target Ecosystems
 

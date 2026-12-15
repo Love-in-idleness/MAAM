@@ -66,4 +66,4 @@ D_B = K ∪ P ∪ H_B ∪ Π_B
 
 ## 下一决策节点
 
-已有四目标、三种表示的历史归档（[results/evolution/summary.json](../results/evolution/summary.json)）可直接用于核对计费口径，无需先造新题（须标为事后描述并保留未核实生成预算等限制）。下一步是将一份具体材料清单映射到本口径，核对基线、原证选择、依赖闭包与缺项，再决定独立计量实现或新实验。
+已有四目标、三种表示的历史归档（[`archive/experiments:results/evolution/summary.json`](https://github.com/Love-in-idleness/MAAM/blob/archive/experiments/results/evolution/summary.json)）可直接用于核对计费口径，无需先造新题（须标为事后描述并保留未核实生成预算等限制）。下一步是将一份具体材料清单映射到本口径，核对基线、原证选择、依赖闭包与缺项，再决定独立计量实现或新实验。

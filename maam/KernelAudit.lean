@@ -128,6 +128,20 @@ def matchesAnyPrefix (name : String) (prefixes : List String) : Bool :=
 def isSorryName (axStr : String) : Bool :=
   axStr == "sorryAx" || axStr == "Lean.sorryAx"
 
+/-- Distinguish user-authored declarations (including `private theorem`/`private def`)
+    from compiler-generated auxiliaries such as `_cstage1` or `_closed_0`. -/
+def isUserDecl (name : Name) : Bool :=
+  if isPrivateName name then
+    !(privateToUserName name).isInternal
+  else
+    !name.isInternal
+
+def displayDeclName (name : Name) : String :=
+  if isPrivateName name then
+    (privateToUserName name).toString
+  else
+    name.toString
+
 def kindOf (info : ConstantInfo) : String :=
   match info with
   | .thmInfo _ => "theorem"
@@ -314,7 +328,7 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
     if cfg.auditedModules.contains mod then
       queue := queue.push name
     if !cfg.paperPrefixes.isEmpty && matchesAnyPrefix mod cfg.paperPrefixes then
-      if !name.isInternal then
+      if isUserDecl name then
         queue := queue.push name
         let (sigNodes, sigRefs) := exprStats info.type
         let (valNodes, valRefs) := match info.value? (allowOpaque := true) with
@@ -331,12 +345,12 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
         if kindOf info == "theorem" then paperTheoremCount := paperTheoremCount + 1
         paperExprNodes := paperExprNodes + sigNodes + valNodes
         paperDecls := paperDecls.push <| Json.mkObj [
-          ("name", toJson name.toString),
+          ("name", toJson (displayDeclName name)),
           ("module", toJson mod),
           ("kind", toJson (kindOf info)),
           ("signature_expr_nodes", toJson sigNodes),
           ("value_expr_nodes", toJson valNodes),
-          ("direct_package_dependencies", toJson (pkgRefs.toList.map Name.toString |>.mergeSort (· < ·)))]
+          ("direct_package_dependencies", toJson (pkgRefs.toList.map displayDeclName |>.mergeSort (· < ·)))]
 
   for target in cfg.targets do
     queue := queue.push target.name.toName |>.push target.expected.toName
@@ -361,8 +375,8 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
     let mod := moduleOf env name
     if !cfg.packagePrefixes.isEmpty && matchesAnyPrefix mod cfg.packagePrefixes then
       transitivePackageModules := transitivePackageModules.insert mod
-      if !name.isInternal then
-        transitivePackageDecls := transitivePackageDecls.insert name.toString
+      if isUserDecl name then
+        transitivePackageDecls := transitivePackageDecls.insert (displayDeclName name)
     if info.isUnsafe then
       if cfg.strictAxioms then
         throw <| IO.userError s!"unsafe dependency: {name}"
@@ -507,7 +521,7 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
     ("paper_theorem_count", toJson paperTheoremCount),
     ("paper_expr_nodes", toJson paperExprNodes),
     ("direct_package_modules", toJson (directPackageModules.toList.mergeSort (· < ·))),
-    ("direct_package_declarations", toJson (directPackageDecls.toList.map Name.toString |>.mergeSort (· < ·))),
+    ("direct_package_declarations", toJson (directPackageDecls.toList.map displayDeclName |>.mergeSort (· < ·))),
     ("transitive_package_modules", toJson (transitivePackageModules.toList.mergeSort (· < ·))),
     ("transitive_package_declarations", toJson (transitivePackageDecls.toList.mergeSort (· < ·))),
     ("declarations", Json.arr paperDecls),

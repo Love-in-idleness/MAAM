@@ -69,9 +69,13 @@ def export(
             env["LEAN_PATH"] = str(project_path) + (os.pathsep + env["LEAN_PATH"] if env.get("LEAN_PATH") else "")
             lean_bin = str(Path(executable).resolve().parent)
             env["PATH"] = lean_bin + (os.pathsep + env["PATH"] if env.get("PATH") else "")
-            prefix_proc = subprocess.run([executable, "--print-prefix"], capture_output=True, text=True, check=False)
-            if prefix_proc.returncode == 0 and prefix_proc.stdout.strip():
-                env["LEAN_SYSROOT"] = prefix_proc.stdout.strip()
+            if "LEAN_SYSROOT" not in env:
+                try:
+                    prefix_proc = subprocess.run([executable, "--print-prefix"], capture_output=True, text=True, check=False)
+                    if prefix_proc.returncode == 0 and prefix_proc.stdout.strip():
+                        env["LEAN_SYSROOT"] = prefix_proc.stdout.strip()
+                except OSError:
+                    pass
         try:
             result = subprocess.run(
                 command,

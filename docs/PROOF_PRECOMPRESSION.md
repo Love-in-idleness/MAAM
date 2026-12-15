@@ -165,6 +165,6 @@ python scripts/check_precompression.py \
 
 Existing migration accepts a single fixed proof body, and retained-proof measurement preserves its historical protocol. Complete routes may change intermediate statements, with all targets verified externally. A later controller can add grouped requests, shared-helper generation, whole-goal receipts and matched budgets.
 
-独立校准报告见 [precompression-calibration-v1.json](../results/precompression-calibration-v1.json)。旧报告与冻结实验保持其原指纹，新状态不把历史结果提升为新协议实验证据。
+独立校准报告见 [`archive/experiments:results/precompression-calibration-v1.json`](https://github.com/Love-in-idleness/MAAM/blob/archive/experiments/results/precompression-calibration-v1.json)。旧报告与冻结实验保持其原指纹，新状态不把历史结果提升为新协议实验证据。
 
 The calibration report retains fresh audits, measurements and log hashes. Existing frozen experiments keep their fingerprints and are not promoted into evidence for the new search protocol.

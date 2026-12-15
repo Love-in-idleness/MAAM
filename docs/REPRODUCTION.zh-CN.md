@@ -37,7 +37,7 @@ python scripts/reproduce.py --index data/mathlib-metrics.sqlite
 
 - **图范围**：来源模块内节点收缩前/后为 `463,719 → 463,661`；保留 `9,626` 个显式基础边界后完整图为 `473,345 → 473,287`。每个 `const` 与 `Sort` 按出现次数计数；Mathlib 内 `unsafe` 定义保留在图中，外部声明与 `Sort` 作为原始边界。
 - **SCC 收缩**：删除强连通分量内部边、合并外部重数，收缩后的汇点展开长度取 `1`（属于图统计约定，并非把递归程序展开成有限字符串）。多声明分量返回 `null` 压缩比，不混淆单声明与分量指标。
-- **源码 token**：使用 Lean 命令解析器统计声明范围内带原始位置的 atom/identifier 叶节点（排除注释、保留字符串），按文件重放 `namespace`/`section`/`open`/本地语法/`set_option`，不重新检查证明。主口径保留属性与修饰符（`declModifiers`），同时另列统一排除修饰符的敏感性分析；缺失范围或解析失败保持缺失（见 [source_failures.json](../reports/mathlib/source_failures.json)），绝不用内部引用数填补。
+- **源码 token**：使用 Lean 命令解析器统计声明范围内带原始位置的 atom/identifier 叶节点（排除注释、保留字符串），按文件重放 `namespace`/`section`/`open`/本地语法/`set_option`，不重新检查证明。主口径保留属性与修饰符（`declModifiers`），同时另列统一排除修饰符的敏感性分析；缺失范围或解析失败保持缺失（见 [`archive/experiments:reports/mathlib/source_failures.json`](https://github.com/Love-in-idleness/MAAM/blob/archive/experiments/reports/mathlib/source_failures.json)），绝不用内部引用数填补。
 - **排名口径**：全声明 token 尚未拆分命题与证明，因此全库兴趣排名采用引用计数口径。
 
 ## 实测结果与论文目标核对
@@ -62,7 +62,7 @@ python scripts/reproduce.py --index data/mathlib-metrics.sqlite
 python scripts/reproduce_monoids.py
 ```
 
-结果输出至 [reports/monoids/summary.json](../reports/monoids/summary.json) 与 [reports/monoids/finite_coverage.csv](../reports/monoids/finite_coverage.csv)：
+结果归档于 [`archive/experiments:reports/monoids/summary.json`](https://github.com/Love-in-idleness/MAAM/blob/archive/experiments/reports/monoids/summary.json) 与 [`finite_coverage.csv`](https://github.com/Love-in-idleness/MAAM/blob/archive/experiments/reports/monoids/finite_coverage.csv)：
 - `A1`：动态规划枚举至 `65536`，宏集合分别为 2 的幂、`2^(2^j)`、`{2, 5, 13}` 与平方数（截断前无反例时仅报告下界并标 `right_censored=true`）。
 - `A_n`：各坐标 `b` 次幂宏的精确覆盖半径公式 `n(b^q - 1) + r·b^q - 1`（`s + 1 = q·n(b - 1) + r`），并与二维/三维穷举交叉核对。
 - `F2`：枚举长度至多 `12` 的二元串，以同字母幂串为宏（交替串保持原长）。

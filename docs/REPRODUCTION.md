@@ -37,7 +37,7 @@ python scripts/reproduce.py --index data/mathlib-metrics.sqlite
 
 - **Graph scope**: Module-scope vertices condense from `463,719 → 463,661`; retaining `9,626` explicit primitive boundary vertices gives `473,345 → 473,287`. Every `const` and `Sort` occurrence is counted with multiplicity; Mathlib `unsafe` definitions are retained, while external declarations and `Sort` form the primitive boundary.
 - **SCC condensation**: Internal edges are removed, external multiplicities are summed, and condensed sinks receive expansion length `1` (a graph-statistical convention, not a finite unrolling of recursive code). Multi-declaration SCCs return `null` compression ratios rather than mixing per-declaration and per-component metrics.
-- **Source tokens**: Counted via Lean's command parser over distinct original atom/identifier leaf starts (comments excluded, strings retained), replaying `namespace`/`section`/`open`/local syntax/`set_option` per file without re-elaborating proofs. Primary counts include attributes/modifiers (`declModifiers`); a systematic modifier-excluded sensitivity analysis is also exported. Missing ranges or parse failures remain missing (see [source_failures.json](../reports/mathlib/source_failures.json)) and are never filled with internal reference counts.
+- **Source tokens**: Counted via Lean's command parser over distinct original atom/identifier leaf starts (comments excluded, strings retained), replaying `namespace`/`section`/`open`/local syntax/`set_option` per file without re-elaborating proofs. Primary counts include attributes/modifiers (`declModifiers`); a systematic modifier-excluded sensitivity analysis is also exported. Missing ranges or parse failures remain missing (see [`archive/experiments:reports/mathlib/source_failures.json`](https://github.com/Love-in-idleness/MAAM/blob/archive/experiments/reports/mathlib/source_failures.json)) and are never filled with internal reference counts.
 - **Ranking basis**: Full-corpus theorem rankings use the reference-count convention, since whole-declaration source tokens are not split into statement and proof lengths.
 
 ## Observed Results vs. Paper Targets
@@ -62,7 +62,7 @@ Runs with the Python standard library only (no Lean or scientific dependencies):
 python scripts/reproduce_monoids.py
 ```
 
-Produces exact finite coverage curves for five models in [reports/monoids/summary.json](../reports/monoids/summary.json) and [reports/monoids/finite_coverage.csv](../reports/monoids/finite_coverage.csv):
+Produces exact finite coverage curves for five models (archived at [`archive/experiments:reports/monoids/summary.json`](https://github.com/Love-in-idleness/MAAM/blob/archive/experiments/reports/monoids/summary.json) and [`finite_coverage.csv`](https://github.com/Love-in-idleness/MAAM/blob/archive/experiments/reports/monoids/finite_coverage.csv)):
 - `A1` dynamic programming up to `65536` with macro sets: powers of `2`, `2^(2^j)`, `{2, 5, 13}`, and squares (reporting lower bounds with `right_censored=true` when no counterexample appears before the cutoff).
 - `A_n` coordinate-wise powers of `b`: exact formula `n(b^q - 1) + r·b^q - 1` (for `s + 1 = q·n(b - 1) + r`), cross-checked against 2D/3D exhaustive enumeration.
 - `F2` ordered binary strings up to length `12` with unary power macros (alternating strings retain full length).

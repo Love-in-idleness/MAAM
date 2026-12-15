@@ -2,7 +2,7 @@
 
 [English](EXTERNAL_REUSE.md) | [工具复用与整包压缩目标](REUSE_COMPRESSION_OBJECTIVE.zh-CN.md)
 
-MAAM 不再局限于单一 Mathlib 快照或 Lean 4.24.0。本文档说明通用的外部 Lake 项目适配层（[maam/lake_project.py](../maam/lake_project.py)）、三类公理分层内核审计器（[maam/ExternalAudit.lean](../maam/ExternalAudit.lean)）与跨论文理论包复用评估引擎（[maam/cross_paper_reuse.py](../maam/cross_paper_reuse.py)）。
+MAAM 不再局限于单一 Mathlib 快照或 Lean 4.24.0。本文档说明通用的外部 Lake 项目适配层（[maam/lake_project.py](../maam/lake_project.py)）、统一全 DAG 与三类公理分层内核审计器（[maam/KernelAudit.lean](../maam/KernelAudit.lean)）与跨论文理论包复用评估引擎（[maam/cross_paper_reuse.py](../maam/cross_paper_reuse.py)）。
 
 ## 适配的外部形式化仓库生态
 

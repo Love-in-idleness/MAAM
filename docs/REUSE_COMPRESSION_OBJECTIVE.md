@@ -66,4 +66,4 @@ D_B = K ∪ P ∪ H_B ∪ Π_B
 
 ## Next Decision Point
 
-The archived four-goal, three-representation dataset ([results/evolution/summary.json](../results/evolution/summary.json)) can be mapped to this accounting without creating new tasks (strictly marked as post-hoc description, retaining its unverified-budget caveats). The next step is to map one concrete source manifest to this specification — verifying baseline, proof selection, dependency closure, and omissions — before deciding on a separate measurement implementation or a new experiment.
+The archived four-goal, three-representation dataset ([`archive/experiments:results/evolution/summary.json`](https://github.com/Love-in-idleness/MAAM/blob/archive/experiments/results/evolution/summary.json)) can be mapped to this accounting without creating new tasks (strictly marked as post-hoc description, retaining its unverified-budget caveats). The next step is to map one concrete source manifest to this specification — verifying baseline, proof selection, dependency closure, and omissions — before deciding on a separate measurement implementation or a new experiment.
