@@ -56,14 +56,14 @@ Run the standalone pipeline first (zero external Python dependencies, zero
 `maam` imports):
 
 ```bash
-python3 scripts/compress_pipeline.py scan \
+python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py scan \
   --project-dir /path/to/project \
   --module ModA --module ModB \
   --background-module Base \
   --target ModA.thm1 --target ModB.thm2 \
   --output /tmp/scan.json
 
-python3 scripts/compress_pipeline.py run \
+python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py run \
   --project-dir /path/to/project \
   --module ModA --module ModB \
   --background-module Base \
@@ -101,7 +101,7 @@ and read [strategies.md](references/strategies.md) before editing proofs further
   file:
 
 ```bash
-python3 scripts/compress_pipeline.py verify \
+python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py verify \
   --challenge /tmp/compressed-run/challenge.json \
   --source-dir /tmp/edited-copy \
   --workdir /tmp/verify-edited
@@ -116,7 +116,7 @@ Export verified before/after routes as a frozen `study.json` for downstream
 MAAM portfolio accounting (`python -m maam precompression --study ...`):
 
 ```bash
-python3 scripts/compress_pipeline.py export-study \
+python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py export-study \
   --receipt /tmp/compressed-run/compression-receipt.json \
   --output-dir /tmp/maam-study-handoff
 ```
@@ -131,7 +131,7 @@ that request and this skill. Construct shared local helpers and one proof term
 per requested target, then package the response without running Lean:
 
 ```bash
-python3 scripts/pack_group_response.py \
+python3 /path/to/compress-lean-proofs/scripts/pack_group_response.py \
   --request request.json \
   --action candidate \
   --helpers helpers.lean \

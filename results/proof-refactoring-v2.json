@@ -48,7 +48,7 @@
       "zlib_9_bytes": 1786,
       "bzip2_9_bytes": 1793,
       "expr_nodes": 3049,
-      "compile_seconds": 2.654029,
+      "compile_seconds": 4.810206,
       "by_module": {
         "CompressedProofs.kernel_group": {
           "source_tokens": 461,
@@ -78,7 +78,7 @@
       "zlib_9_bytes": 1660,
       "bzip2_9_bytes": 1720,
       "expr_nodes": 2816,
-      "compile_seconds": 2.564302,
+      "compile_seconds": 2.704163,
       "by_module": {
         "CompressedShared": {
           "source_tokens": 362,
@@ -219,7 +219,7 @@
           "zlib_9_bytes": 1786,
           "bzip2_9_bytes": 1793,
           "expr_nodes": 3049,
-          "compile_seconds": 2.654029,
+          "compile_seconds": 4.810206,
           "by_module": {
             "CompressedProofs.kernel_group": {
               "source_tokens": 461,
@@ -274,7 +274,7 @@
           "zlib_9_bytes": 1787,
           "bzip2_9_bytes": 1787,
           "expr_nodes": 3049,
-          "compile_seconds": 2.448853,
+          "compile_seconds": 2.44838,
           "by_module": {
             "CompressedProofs.kernel_group": {
               "source_tokens": 459,
@@ -363,7 +363,7 @@
           "zlib_9_bytes": 1789,
           "bzip2_9_bytes": 1783,
           "expr_nodes": 3049,
-          "compile_seconds": 2.280518,
+          "compile_seconds": 2.350724,
           "by_module": {
             "CompressedProofs.kernel_group": {
               "source_tokens": 459,
@@ -452,7 +452,7 @@
           "zlib_9_bytes": 1785,
           "bzip2_9_bytes": 1777,
           "expr_nodes": 3049,
-          "compile_seconds": 2.181947,
+          "compile_seconds": 2.324326,
           "by_module": {
             "CompressedProofs.kernel_group": {
               "source_tokens": 459,
@@ -541,7 +541,7 @@
           "zlib_9_bytes": 1778,
           "bzip2_9_bytes": 1763,
           "expr_nodes": 3049,
-          "compile_seconds": 2.044894,
+          "compile_seconds": 2.361583,
           "by_module": {
             "CompressedProofs.kernel_group": {
               "source_tokens": 459,
@@ -630,7 +630,7 @@
           "zlib_9_bytes": 1734,
           "bzip2_9_bytes": 1770,
           "expr_nodes": 3049,
-          "compile_seconds": 2.095388,
+          "compile_seconds": 2.35474,
           "by_module": {
             "CompressedProofs.kernel_group": {
               "source_tokens": 420,
@@ -745,7 +745,7 @@
           "zlib_9_bytes": 1742,
           "bzip2_9_bytes": 1779,
           "expr_nodes": 3049,
-          "compile_seconds": 2.033408,
+          "compile_seconds": 2.299448,
           "by_module": {
             "CompressedProofs.kernel_group": {
               "source_tokens": 420,
@@ -802,7 +802,7 @@
           "zlib_9_bytes": 1721,
           "bzip2_9_bytes": 1779,
           "expr_nodes": 2903,
-          "compile_seconds": 2.691731,
+          "compile_seconds": 2.517278,
           "by_module": {
             "CompressedShared": {
               "source_tokens": 210,
@@ -931,7 +931,7 @@
           "zlib_9_bytes": 1736,
           "bzip2_9_bytes": 1809,
           "expr_nodes": 2968,
-          "compile_seconds": 2.200321,
+          "compile_seconds": 2.495623,
           "by_module": {
             "CompressedShared": {
               "source_tokens": 362,
@@ -1100,7 +1100,7 @@
           "zlib_9_bytes": 1660,
           "bzip2_9_bytes": 1720,
           "expr_nodes": 2816,
-          "compile_seconds": 2.564302,
+          "compile_seconds": 2.704163,
           "by_module": {
             "CompressedShared": {
               "source_tokens": 362,
@@ -1302,6 +1302,33 @@
         "mandatory_adoption": {
           "selected": {
             "route_id": "tier2-reprove-exact",
+            "cost": 6818,
+            "charged_modules": [
+              "CandidatePlaceholder",
+              "Prepared.CompressedProofs.intersection",
+              "Prepared.CompressedProofs.kernel_group",
+              "Prepared.CompressedProofs.restriction",
+              "Prepared.CompressedProofs.words",
+              "Prepared.CompressedShared"
+            ],
+            "payload_sha256": "28247510471a2a0570403ba676918bd2c88cb26d2d73a8f8183df8d04415c4b9"
+          },
+          "attribution": {
+            "status": "complete_bookkeeping",
+            "unit": "source_utf8_bytes",
+            "historical_net_saving": 938,
+            "old_tool_preparation_saving": 980,
+            "continued_old_tool_search_saving": 0,
+            "candidate_provision_observed_difference": -42,
+            "decomposition_total": 938,
+            "identity_verified": true,
+            "causal_effect_established": false,
+            "global_minimum_established": false
+          }
+        },
+        "installed_reuse": {
+          "selected": {
+            "route_id": "tier2-reprove-exact",
             "cost": 6776,
             "charged_modules": [
               "Prepared.CompressedProofs.intersection",
@@ -1312,33 +1339,8 @@
             ],
             "payload_sha256": "1c44c45cfaccc0cf59f36233b357d05604cc598f0d89917ab25dc4697cd02551"
           },
-          "attribution": {
-            "status": "complete_bookkeeping",
-            "unit": "source_utf8_bytes",
-            "historical_net_saving": 980,
-            "old_tool_preparation_saving": 980,
-            "continued_old_tool_search_saving": 0,
-            "candidate_provision_observed_difference": 0,
-            "decomposition_total": 980,
-            "identity_verified": true,
-            "causal_effect_established": false,
-            "global_minimum_established": false
-          }
-        },
-        "installed_reuse": {
-          "selected": {
-            "route_id": "tier2-reprove-exact",
-            "cost": 5453,
-            "charged_modules": [
-              "Prepared.CompressedProofs.intersection",
-              "Prepared.CompressedProofs.kernel_group",
-              "Prepared.CompressedProofs.restriction",
-              "Prepared.CompressedProofs.words"
-            ],
-            "payload_sha256": "bd4c6a960d8e94d18603f8f7118843c024808a9f45651d402aa339b3cca44806"
-          },
           "control_cost": 6776,
-          "marginal_cost_difference": 1323,
+          "marginal_cost_difference": 0,
           "background": "candidate already installed and paid for outside this decision"
         }
       },
@@ -1409,6 +1411,33 @@
         "mandatory_adoption": {
           "selected": {
             "route_id": "tier2-reprove-exact",
+            "cost": 1713,
+            "charged_modules": [
+              "CandidatePlaceholder",
+              "Prepared.CompressedProofs.intersection",
+              "Prepared.CompressedProofs.kernel_group",
+              "Prepared.CompressedProofs.restriction",
+              "Prepared.CompressedProofs.words",
+              "Prepared.CompressedShared"
+            ],
+            "payload_sha256": "28247510471a2a0570403ba676918bd2c88cb26d2d73a8f8183df8d04415c4b9"
+          },
+          "attribution": {
+            "status": "complete_bookkeeping",
+            "unit": "zlib_9_bytes",
+            "historical_net_saving": 82,
+            "old_tool_preparation_saving": 129,
+            "continued_old_tool_search_saving": 0,
+            "candidate_provision_observed_difference": -47,
+            "decomposition_total": 82,
+            "identity_verified": true,
+            "causal_effect_established": false,
+            "global_minimum_established": false
+          }
+        },
+        "installed_reuse": {
+          "selected": {
+            "route_id": "tier2-reprove-exact",
             "cost": 1666,
             "charged_modules": [
               "Prepared.CompressedProofs.intersection",
@@ -1419,33 +1448,8 @@
             ],
             "payload_sha256": "1c44c45cfaccc0cf59f36233b357d05604cc598f0d89917ab25dc4697cd02551"
           },
-          "attribution": {
-            "status": "complete_bookkeeping",
-            "unit": "zlib_9_bytes",
-            "historical_net_saving": 129,
-            "old_tool_preparation_saving": 129,
-            "continued_old_tool_search_saving": 0,
-            "candidate_provision_observed_difference": 0,
-            "decomposition_total": 129,
-            "identity_verified": true,
-            "causal_effect_established": false,
-            "global_minimum_established": false
-          }
-        },
-        "installed_reuse": {
-          "selected": {
-            "route_id": "tier2-reprove-exact",
-            "cost": 1395,
-            "charged_modules": [
-              "Prepared.CompressedProofs.intersection",
-              "Prepared.CompressedProofs.kernel_group",
-              "Prepared.CompressedProofs.restriction",
-              "Prepared.CompressedProofs.words"
-            ],
-            "payload_sha256": "bd4c6a960d8e94d18603f8f7118843c024808a9f45651d402aa339b3cca44806"
-          },
           "control_cost": 1666,
-          "marginal_cost_difference": 271,
+          "marginal_cost_difference": 0,
           "background": "candidate already installed and paid for outside this decision"
         }
       },
@@ -1516,6 +1520,33 @@
         "mandatory_adoption": {
           "selected": {
             "route_id": "tier2-reprove-exact",
+            "cost": 1780,
+            "charged_modules": [
+              "CandidatePlaceholder",
+              "Prepared.CompressedProofs.intersection",
+              "Prepared.CompressedProofs.kernel_group",
+              "Prepared.CompressedProofs.restriction",
+              "Prepared.CompressedProofs.words",
+              "Prepared.CompressedShared"
+            ],
+            "payload_sha256": "28247510471a2a0570403ba676918bd2c88cb26d2d73a8f8183df8d04415c4b9"
+          },
+          "attribution": {
+            "status": "complete_bookkeeping",
+            "unit": "bzip2_9_bytes",
+            "historical_net_saving": 11,
+            "old_tool_preparation_saving": 51,
+            "continued_old_tool_search_saving": 0,
+            "candidate_provision_observed_difference": -40,
+            "decomposition_total": 11,
+            "identity_verified": true,
+            "causal_effect_established": false,
+            "global_minimum_established": false
+          }
+        },
+        "installed_reuse": {
+          "selected": {
+            "route_id": "tier2-reprove-exact",
             "cost": 1740,
             "charged_modules": [
               "Prepared.CompressedProofs.intersection",
@@ -1526,33 +1557,8 @@
             ],
             "payload_sha256": "1c44c45cfaccc0cf59f36233b357d05604cc598f0d89917ab25dc4697cd02551"
           },
-          "attribution": {
-            "status": "complete_bookkeeping",
-            "unit": "bzip2_9_bytes",
-            "historical_net_saving": 51,
-            "old_tool_preparation_saving": 51,
-            "continued_old_tool_search_saving": 0,
-            "candidate_provision_observed_difference": 0,
-            "decomposition_total": 51,
-            "identity_verified": true,
-            "causal_effect_established": false,
-            "global_minimum_established": false
-          }
-        },
-        "installed_reuse": {
-          "selected": {
-            "route_id": "tier2-reprove-exact",
-            "cost": 1506,
-            "charged_modules": [
-              "Prepared.CompressedProofs.intersection",
-              "Prepared.CompressedProofs.kernel_group",
-              "Prepared.CompressedProofs.restriction",
-              "Prepared.CompressedProofs.words"
-            ],
-            "payload_sha256": "bd4c6a960d8e94d18603f8f7118843c024808a9f45651d402aa339b3cca44806"
-          },
           "control_cost": 1740,
-          "marginal_cost_difference": 234,
+          "marginal_cost_difference": 0,
           "background": "candidate already installed and paid for outside this decision"
         }
       }

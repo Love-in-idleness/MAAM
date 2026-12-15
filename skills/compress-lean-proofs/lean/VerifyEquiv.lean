@@ -176,6 +176,11 @@ def reachableFrom (env : Environment) (roots : List Name) : IO (Std.HashSet Name
       queue := queue ++ valRefs.toArray
   return seen
 
+def isUserDecl (name : Name) : Bool :=
+  if !name.isInternal then true
+  else if isPrivateName name then !(privateToUserName name).isInternal
+  else false
+
 def audit (env : Environment) (cfg : Config) : IO Json := do
   let importedModules := env.header.moduleNames.toList.map Name.toString
   let allowedModPrefixes := cfgAllowedModulePrefixes cfg
@@ -249,7 +254,7 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
     perTargetReach := perTargetReach ++ [(target.name, reach)]
     allTargetRoots := allTargetRoots ++ [tName]
     let reachedAudited := (reach.toList.filter fun n =>
-      !n.isInternal && cfg.auditedModules.contains (moduleOf env n)).map Name.toString
+      isUserDecl n && cfg.auditedModules.contains (moduleOf env n)).map Name.toString
       |>.mergeSort (· < ·)
 
     targetRows := targetRows.push <| Json.mkObj [
@@ -305,7 +310,7 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
   let mut auditedConstants : List (Name × ConstantInfo) := []
   for (name, info) in env.constants.toList do
     let mod := moduleOf env name
-    if cfg.auditedModules.contains mod && !name.isInternal then
+    if cfg.auditedModules.contains mod && isUserDecl name then
       auditedConstants := (name, info) :: auditedConstants
   let sortedConstants := auditedConstants.mergeSort (fun a b => a.1.toString < b.1.toString)
 

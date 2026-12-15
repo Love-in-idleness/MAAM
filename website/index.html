@@ -193,7 +193,7 @@
             <div class="exp-badge">实验二 · 四题群论跨模块旧证重写</div>
             <h3>源码 Token 与联合压缩字节出现排序分歧</h3>
             <p class="exp-desc">
-              通过 <code>maam refactor-proofs</code> 从四份归档旧证中自动提取共享引理并核验全部 15 个题组：旧证源码逐步降至 <code>1985 → 1855 → 1772 → 1651</code> token；计入完整理论包的归档证书为 <code>1574</code> token / <code>1685</code> 联合压缩字节，而继续求证旧证为 <code>1651</code> 联合压缩字节。
+              使用独立证明压缩 Skill（<code>skills/compress-lean-proofs</code>，原 <code>v0.1.0</code> 归档基线可复现）从四份归档旧证中自动提取共享引理并交由 <code>maam precompression</code> 只读计量：旧证源码降至 <code>1985 → 1855 → 1772 → 1651</code> token；历史归档中计入完整理论包的证书为 <code>1574</code> token / <code>1685</code> 联合压缩字节，而继续求证旧证为 <code>1651</code> 联合压缩字节。
             </p>
 
             <div class="bar-chart" aria-label="群论跨模块重写对比">
@@ -225,7 +225,7 @@
         <div class="status-grid">
           <div class="status-box">
             <h4>已实现能力</h4>
-            <p>静态指标 CLI、Lean 4.24.0 导出与隔离核验、群同态/核迁移、DeepSeek 计量控制器、v2 显式 <code>theorem</code> 契约、包消融对照、证明预压缩、成组求证与跨模块重写。</p>
+            <p>四管道解耦架构：静态指标 CLI、Lean 4 导出与隔离核验、同态/核迁移与消融对照、只读整包分账（<code>maam precompression</code>）、多仓库跨论文复用与三类公理审计（<code>maam external-reuse</code>），以及独立的零依赖证明压缩 Skill（<code>skills/compress-lean-proofs</code>）。</p>
           </div>
           <div class="status-box">
             <h4>未完成与研究边界</h4>
@@ -253,9 +253,12 @@ python -m maam score --corpus examples/paper_simple_lemma.json --name simple_lem
 # 2. 对示例语料执行 PageRank 排序
 python -m maam rank --corpus examples/toy_corpus.json --format text
 
-# 3. 证明预压缩、成组求证与跨模块旧证重写入口
+# 3. 整包组合分账与跨论文多仓库复用评价
 python -m maam precompression --help
-python -m maam refactor-proofs --help</code></pre>
+python -m maam external-reuse --help
+
+# 4. 独立证明压缩 Skill 管线（零 maam 依赖）
+python skills/compress-lean-proofs/scripts/compress_pipeline.py --help</code></pre>
           </div>
         </div>
 
@@ -263,12 +266,12 @@ python -m maam refactor-proofs --help</code></pre>
           <span class="kicker">Research Documentation</span>
           <h2>专题技术文档索引</h2>
           <ul class="doc-list">
+            <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/ARCHITECTURE.zh-CN.md" target="_blank" rel="noopener noreferrer">项目架构与多管道解耦说明 ↗</a><span>四管道职责划分、无倒挂依赖与数据指纹策略</span></li>
             <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/REUSE_COMPRESSION_OBJECTIVE.zh-CN.md" target="_blank" rel="noopener noreferrer">工具复用与整包压缩目标 ↗</a><span>主问题、成本口径、选证规则与停止条件</span></li>
             <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/METRICS.zh-CN.md" target="_blank" rel="noopener noreferrer">指标与操作定义 ↗</a><span>T0、I0、PageRank I1、E_F 与解释边界</span></li>
+            <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/PROOF_COMPRESSION_SKILL.zh-CN.md" target="_blank" rel="noopener noreferrer">独立证明压缩 Skill 指南 ↗</a><span>死声明裁剪、共享引理抽取与向 MAAM 只读交接</span></li>
+            <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/EXTERNAL_REUSE.zh-CN.md" target="_blank" rel="noopener noreferrer">跨论文复用与多仓库 Lean 4 接入 ↗</a><span>PaperLib / formal-papers 复用与三类公理审计</span></li>
             <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/THEORY_PACKAGES.zh-CN.md" target="_blank" rel="noopener noreferrer">理论包评估指南 ↗</a><span>隔离 Lean 核验与整包成本账本</span></li>
-            <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/PROOF_PRECOMPRESSION.md" target="_blank" rel="noopener noreferrer">证明预压缩与整包分账 ↗</a><span>共享模块单次计费与建库复用对比</span></li>
-            <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/GROUPED_PROOF_SEARCH.md" target="_blank" rel="noopener noreferrer">成组求证控制器 ↗</a><span>共同预压缩、冻结、对照与候选阶段</span></li>
-            <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/PROOF_REFACTORING.md" target="_blank" rel="noopener noreferrer">群论跨模块重写实验 ↗</a><span>四份归档旧证共享引理提取与 15 题组计量</span></li>
             <li><a href="https://github.com/Love-in-idleness/MAAM/blob/main/docs/REPRODUCTION.zh-CN.md" target="_blank" rel="noopener noreferrer">固定 Mathlib 快照复现指南 ↗</a><span>固定提交哈希与单子覆盖实验摘要</span></li>
           </ul>
         </div>

@@ -15,6 +15,7 @@ import argparse
 import base64
 import json
 from pathlib import Path
+import re
 import sys
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -48,18 +49,34 @@ from tree_shake import (
 from verify_portfolio import verify_modules
 
 SHARED_MODULE_DEFAULT = "CompressedShared"
+_TRY_THIS_EXACT_RE = re.compile(
+    r"Try this:\s*(?:\[apply\]\s*)?exact[ \t]*(?:\r?\n[ \t]+)?([^\r\n]+)"
+)
 
 
-def _select_key(route: dict, mode: str):
+def _select_key(route: dict, mode: str, *, baseline_tokens: int | None = None):
     m = route["metrics"]
     if mode == "fast":
         return (m["compile_seconds"], m["source_tokens"], m["source_utf8_bytes"])
     if mode == "modular":
-        # Prefer verified cross-target shared routes when they do not bloat tokens vs baseline.
-        has_shared = 0 if route.get("verified_shared_reused") else 1
+        # Prefer verified cross-target shared routes only when they do not bloat tokens beyond baseline.
+        within_budget = baseline_tokens is None or m["source_tokens"] <= baseline_tokens
+        has_shared = 0 if (route.get("verified_shared_reused") and within_budget) else 1
         return (has_shared, m["source_tokens"], m["expr_nodes"], m["source_utf8_bytes"])
     # Default: compact
     return (m["source_tokens"], m["source_utf8_bytes"], m["expr_nodes"])
+
+
+def _extract_try_this_term(attempt_dir: Path) -> str | None:
+    """Extract a concrete term suggested by Lean's `exact?` (single-line or wrapped `Try this:`)."""
+    for log_file in sorted(attempt_dir.glob("cmd-*.std*")):
+        text = log_file.read_text(encoding="utf-8", errors="replace")
+        match = _TRY_THIS_EXACT_RE.search(text)
+        if match:
+            suggestion = match.group(1).strip()
+            if suggestion:
+                return suggestion
+    return None
 
 
 def _append_import(source_text: str, module_name: str) -> str:
@@ -303,6 +320,7 @@ def run_compression(
     current_res = baseline
     current_sources = dict(sources)
     current_audited = list(audited_modules)
+    baseline_tokens = baseline["metrics"]["source_tokens"]
 
     # ---- Tier 1A: Dead declaration tree-shaking ----
     target_names = {t["name"] for t in baseline["audit"]["targets"]}
@@ -486,7 +504,9 @@ def run_compression(
                 attempts[lbl]["verified_shared_reused"] = reused_ok
                 verified_routes[lbl]["shared_reachability"] = reach
                 verified_routes[lbl]["verified_shared_reused"] = reused_ok
-                if reused_ok and _select_key(verified_routes[lbl], mode) <= _select_key(current_res, mode):
+                if reused_ok and _select_key(
+                    verified_routes[lbl], mode, baseline_tokens=baseline_tokens
+                ) <= _select_key(current_res, mode, baseline_tokens=baseline_tokens):
                     current_label = lbl
                     current_res = verified_routes[lbl]
                     current_sources = cand_sources
@@ -528,13 +548,48 @@ def run_compression(
                     attempts["tier2-reprove-exact"]["verified_shared_reused"] = reused_ok
                     verified_routes["tier2-reprove-exact"]["shared_reachability"] = reach
                     verified_routes["tier2-reprove-exact"]["verified_shared_reused"] = reused_ok
-                if _select_key(verified_routes["tier2-reprove-exact"], mode) <= _select_key(current_res, mode):
+                if _select_key(
+                    verified_routes["tier2-reprove-exact"], mode, baseline_tokens=baseline_tokens
+                ) <= _select_key(current_res, mode, baseline_tokens=baseline_tokens):
                     current_label = "tier2-reprove-exact"
                     current_res = verified_routes["tier2-reprove-exact"]
                     current_sources = cand_sources
+                # Replace slow search tactic `by exact?` with Lean's concrete `Try this:` term when available.
+                suggested = _extract_try_this_term(work / "attempts" / "tier2-reprove-exact")
+                if suggested:
+                    concrete_stmt = f"have {longest['name']} : {longest['type']} := {suggested}".replace(
+                        "\n", "\n" + indent_str + "  "
+                    )
+                    concrete_text = splice_bytes(text, [(longest, concrete_stmt)], require_have_prefix=True)
+                    concrete_sources = {**current_sources, mod: concrete_text.encode("utf-8")}
+                    if shared_module in concrete_sources:
+                        concrete_sources[mod] = _append_import(concrete_text, shared_module).encode("utf-8")
+                    cres = check_candidate(
+                        "tier2-reprove-concrete",
+                        concrete_sources,
+                        current_audited,
+                        inspect=True,
+                        extra_meta={"reproved_target": tname, "reproved_site": longest["name"], "concrete_term": suggested},
+                    )
+                    if cres["status"] == "verified":
+                        if shared_module in current_audited:
+                            reach = verify_shared_reachability(cres["audit"]["declarations"], shared_module)
+                            reused_ok = len({t for ts in reach.values() for t in ts}) >= 2
+                            attempts["tier2-reprove-concrete"]["shared_reachability"] = reach
+                            attempts["tier2-reprove-concrete"]["verified_shared_reused"] = reused_ok
+                            verified_routes["tier2-reprove-concrete"]["shared_reachability"] = reach
+                            verified_routes["tier2-reprove-concrete"]["verified_shared_reused"] = reused_ok
+                        if _select_key(
+                            verified_routes["tier2-reprove-concrete"], mode, baseline_tokens=baseline_tokens
+                        ) <= _select_key(current_res, mode, baseline_tokens=baseline_tokens):
+                            current_label = "tier2-reprove-concrete"
+                            current_res = verified_routes["tier2-reprove-concrete"]
+                            current_sources = concrete_sources
 
     # Select best overall verified route according to requested mode.
-    best_label = min(verified_routes, key=lambda lbl: _select_key(verified_routes[lbl], mode))
+    best_label = min(
+        verified_routes, key=lambda lbl: _select_key(verified_routes[lbl], mode, baseline_tokens=baseline_tokens)
+    )
     best_route = verified_routes[best_label]
     best_sources = route_sources[best_label]
     best_audited = route_audited[best_label]
@@ -621,11 +676,17 @@ def export_maam_study(
         dest.write_bytes(blob)
         source_descriptors[mod_name] = {"path": filename, "sha256": sha256_bytes(blob)}
 
-    # Register background modules.
-    for mod in bg_modules:
-        rel = receipt["baseline_files"][mod]["path"]
-        blob = (work / "baseline" / rel).read_bytes()
-        register_module(mod, blob, f"bg/{rel}")
+    # Register background modules (MAAM precompression schema v1 requires >=1 background module;
+    # background bytes are excluded from route costs, so a placeholder is cost-neutral).
+    if not bg_modules:
+        bg_placeholder = "BackgroundPlaceholder"
+        register_module(bg_placeholder, b"-- no shared background modules declared\n", "bg/Placeholder.lean")
+        bg_modules = [bg_placeholder]
+    else:
+        for mod in bg_modules:
+            rel = receipt["baseline_files"][mod]["path"]
+            blob = (work / "baseline" / rel).read_bytes()
+            register_module(mod, blob, f"bg/{rel}")
 
     # Register baseline (historical) audited modules under Historical.<mod>.
     base_audited = [m for m in receipt["attempts"]["baseline"]["audited_modules"] if m not in set(bg_modules)]
@@ -647,7 +708,8 @@ def export_maam_study(
         register_module(alias, blob, f"prepared/{rel}")
         prep_route_mods.append(alias)
 
-    # Candidate modules: either explicitly supplied external candidate package, or a placeholder/shared module.
+    # Candidate modules: only bind an explicitly supplied external candidate package;
+    # shared helpers created during old-tool preparation stay strictly inside the prepared route.
     cand_mods: list[str] = []
     if candidate_modules and candidate_sources_dir:
         cdir = Path(candidate_sources_dir).resolve()
@@ -657,16 +719,9 @@ def export_maam_study(
             register_module(mod, blob, f"candidate/{rel.as_posix()}")
             cand_mods.append(mod)
     else:
-        # When evaluating pure precompression without an external theory package, supply an empty-noop candidate
-        # or explicit shared helper module if present.
-        shared_in_comp = [m for m in comp_audited if m not in set(base_audited)]
-        if shared_in_comp:
-            for mod in shared_in_comp:
-                cand_mods.append(f"Prepared.{mod}")
-        else:
-            cand_mod = "CandidatePlaceholder"
-            register_module(cand_mod, b"-- no external candidate package supplied\n", "candidate/Placeholder.lean")
-            cand_mods = [cand_mod]
+        cand_mod = "CandidatePlaceholder"
+        register_module(cand_mod, b"-- no external candidate package supplied\n", "candidate/Placeholder.lean")
+        cand_mods = [cand_mod]
 
     routes = [
         {"id": "historical", "stage": "historical", "modules": hist_route_mods, "targets": targets},

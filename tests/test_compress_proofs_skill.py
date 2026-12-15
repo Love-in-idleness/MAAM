@@ -298,6 +298,72 @@ class SharedExtractionAndHandoffTests(unittest.TestCase):
                 0,
             )
 
+    def test_export_study_handles_empty_background_and_keeps_prepared_shared_separate(self):
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td) / "run"
+            (work / "baseline").mkdir(parents=True)
+            (work / "compressed").mkdir(parents=True)
+            old_src = b"theorem solve : True := by\n  exact trivial\n"
+            shared_src = b"theorem shared_1 : True := trivial\n"
+            new_src = b"import CompressedShared\ntheorem solve : True := shared_1\n"
+            (work / "baseline" / "Solo.lean").write_bytes(old_src)
+            (work / "compressed" / "CompressedShared.lean").write_bytes(shared_src)
+            (work / "compressed" / "Solo.lean").write_bytes(new_src)
+
+            receipt = {
+                "schema_version": 1,
+                "skill": "compress-lean-proofs",
+                "skill_version": _common.SKILL_VERSION,
+                "study_id": "solo-no-bg",
+                "status": "compressed_verified",
+                "background_modules": [],
+                "targets": ["solve"],
+                "selected_route": "tier2-shared-1",
+                "selected_audited_modules": ["CompressedShared", "Solo"],
+                "attempts": {"baseline": {"audited_modules": ["Solo"]}},
+                "baseline_files": {"Solo": {"path": "Solo.lean", "sha256": _common.sha256_bytes(old_src)}},
+                "compressed_files": {
+                    "CompressedShared": {"path": "CompressedShared.lean", "sha256": _common.sha256_bytes(shared_src)},
+                    "Solo": {"path": "Solo.lean", "sha256": _common.sha256_bytes(new_src)},
+                },
+            }
+            receipt_path = _common.write_json(work / "compression-receipt.json", receipt)
+            study_dir = Path(td) / "study"
+            study = compress_pipeline.export_maam_study(receipt_path, study_dir)
+            self.assertEqual(study["background_modules"], ["BackgroundPlaceholder"])
+            self.assertEqual(study["candidate"]["modules"], ["CandidatePlaceholder"])
+            report = compare_study(study_dir / "study.json")
+            self.assertEqual(report["status"], "measured_source_portfolios")
+
+    def test_modular_mode_rejects_bloated_shared_route_over_baseline(self):
+        baseline = {"metrics": {"source_tokens": 100, "source_utf8_bytes": 400, "expr_nodes": 50, "compile_seconds": 1.0}}
+        bloated_shared = {
+            "verified_shared_reused": True,
+            "metrics": {"source_tokens": 180, "source_utf8_bytes": 700, "expr_nodes": 80, "compile_seconds": 1.0},
+        }
+        good_shared = {
+            "verified_shared_reused": True,
+            "metrics": {"source_tokens": 95, "source_utf8_bytes": 380, "expr_nodes": 48, "compile_seconds": 1.0},
+        }
+        self.assertLess(
+            compress_pipeline._select_key(baseline, "modular", baseline_tokens=100),
+            compress_pipeline._select_key(bloated_shared, "modular", baseline_tokens=100),
+        )
+        self.assertLess(
+            compress_pipeline._select_key(good_shared, "modular", baseline_tokens=100),
+            compress_pipeline._select_key(baseline, "modular", baseline_tokens=100),
+        )
+
+    def test_extract_try_this_term_supports_lean424_and_lean428_formats(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "cmd-01.stdout").write_text("info: Try this:\n  [apply] exact CompressedShared.shared_1 a b\n")
+            self.assertEqual(compress_pipeline._extract_try_this_term(d), "CompressedShared.shared_1 a b")
+            (d / "cmd-01.stdout").write_text("Try this:\n  exact\n          fun x => foo x\n")
+            self.assertEqual(compress_pipeline._extract_try_this_term(d), "fun x => foo x")
+            (d / "cmd-01.stdout").write_text("info: Try this: exact foo x y\n")
+            self.assertEqual(compress_pipeline._extract_try_this_term(d), "foo x y")
+
 
 if __name__ == "__main__":
     unittest.main()
