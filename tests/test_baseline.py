@@ -13,7 +13,7 @@ from maam.migration import start_session, submit_attempt, task_request
 from maam.theory import digest
 
 ROOT = Path(__file__).resolve().parents[1]
-SUITE = ROOT / "experiments/metered_transfer_v1/suite.json"
+SUITE = ROOT / "experiments/hom_kernel_migration/suite.json"
 
 
 class BaselineTests(unittest.TestCase):

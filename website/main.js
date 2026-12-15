@@ -20,7 +20,7 @@
     bibtex: `@software{idleness2026maam,
   author  = {Idleness},
   title   = {{MAAM}: Mathematical-interest metrics calculator},
-  version = {0.1.0},
+  version = {0.2.0},
   year    = {2026},
   url     = {https://github.com/Love-in-idleness/MAAM},
   license = {MIT}
@@ -44,8 +44,8 @@
     cff: `cff-version: 1.2.0
 message: "Please cite the two source papers as well as this implementation."
 title: "MAAM: Mathematical-interest metrics calculator"
-version: 0.1.0
-date-released: 2026-10-17
+version: 0.2.0
+date-released: 2026-12-16
 type: software
 license: MIT
 authors:

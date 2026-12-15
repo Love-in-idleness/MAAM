@@ -4,7 +4,7 @@
 
 证明压缩与重写管线已从 MAAM 指标评价核心中彻底拆离。`python -m maam` 聚焦为纯粹的只读评价器、审计器与成本账本，而证明改写、死代码裁剪与共享引理抽取能力独立沉淀为无 `maam` 依赖的 Agent Skill：[skills/compress-lean-proofs/SKILL.md](../skills/compress-lean-proofs/SKILL.md)。
 
-> **拆分前基线归档**：拆分前包含 `maam refactor-proofs`、`maam group-*` 与旧单题基线搜索模块的完整一体版本已永久封存在 Git 标签与 GitHub Release `v0.1.0` 中，便于日后横向对照。`results/` 下所有历史 `v1` 归档保持只读不动。
+> **拆分前基线与实验归档**：拆分前包含 `maam refactor-proofs`、`maam group-*` 与旧单题基线搜索模块的完整一体版本永久封存在 Git 标签与 GitHub Release `v0.1.0` 中。完整历史 `experiments/`、原始 `results/` 与 `reports/` 永久保存在 `archive/experiments` 分支，跑通结果与可视化图表发布在 GitHub Release（`v0.2.0`+）。
 
 ## 双管道架构
 
@@ -61,10 +61,10 @@ python -m maam precompression \
 
 ## 真实核验结果（v2）
 
-使用独立 Skill 在 Lean `4.24.0` 上重跑四题群论开发基线（`experiments/hom_kernel_evolution/suite-v2.json` + `results/evolution/baseline.json`），再由 `maam precompression` 只读计量，完整记录见 [results/proof-refactoring-v2.json](../results/proof-refactoring-v2.json)：
+使用独立 Skill 在 Lean `4.24.0` 上运行四题群论基准（独立夹具 [examples/hom_kernel_compression/](../examples/hom_kernel_compression/)，对应 `archive/experiments` 分支的 `hom_kernel_evolution` 基线），再由 `maam precompression` 只读计量，完整 JSON 记录保存在 `archive/experiments` 分支的 `results/proof-refactoring-v2.json` 以及 `v0.2.0` Release 附件中：
 
 - **源码词元**：`1985 → 1651`（缩减 `334` 词元，与 `v1` 持平并额外清除了 4 行可传递省略的冗余 `import Base`）。
-- **UTF-8 源码字节**：`7756 → 6776`（`-980` 字节）；**`zlib-9` 联合压缩字节**：`1786 → 1660`（`-126` 字节）。
+- **UTF-8 源码字节**：净减 `980` 字节（归档版 `7756 → 6776`，独立夹具 `7766 → 6786`）；**`zlib-9` 联合压缩字节**：归档版 `1786 → 1660`（`-126` 字节），独立夹具 `1779 → 1663`（`-116` 字节）。
 - **内核核验**：全部 4 个原目标签名保持一致、零公理/零 `sorry`、`CompressedShared.shared_1` 被全部 4 个目标可达、`CompressedShared.shared_2` 被 2 个目标可达，且下游 `maam precompression` 分账恒等式全部通过。
 
 此外已在 Lean `4.28.0` 多文件工程上实测验证了死声明裁剪、冗余导入删除、局部策略压缩，以及防作弊门禁对注入 `sorry` 和弱化定理签名的准确拒绝。

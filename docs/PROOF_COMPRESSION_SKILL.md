@@ -4,7 +4,7 @@
 
 Proof compression and proof refactoring are separated from MAAM's evaluation-metric pipeline. MAAM (`python -m maam`) acts as a read-only evaluator, auditor, and portfolio accountant, while proof transformation lives in the standalone, zero-`maam`-dependency Agent Skill at [skills/compress-lean-proofs/](../skills/compress-lean-proofs/SKILL.md).
 
-> **Pre-split baseline:** The historical integrated architecture (including `maam refactor-proofs`, `maam group-*`, and the tightly coupled `baseline_search`/`method_card` modules) is preserved permanently under Git tag and GitHub Release `v0.1.0` for side-by-side comparison. Historical v1 archives in `results/` remain untouched read-only records.
+> **Pre-split baseline & archive:** The historical integrated architecture (including `maam refactor-proofs`, `maam group-*`, and the tightly coupled `baseline_search`/`method_card` modules) is preserved permanently under Git tag and GitHub Release `v0.1.0`. Complete historical `experiments/`, raw `results/`, and `reports/` live on branch `archive/experiments`, and rendered result bundles/charts are published on GitHub Releases (`v0.2.0`+).
 
 ## Two-Pipeline Architecture
 
@@ -61,10 +61,10 @@ python -m maam precompression \
 
 ## Verified Benchmark Evidence (v2)
 
-Re-running the archived four-goal group-theory baseline (`experiments/hom_kernel_evolution/suite-v2.json` + `results/evolution/baseline.json`) on Lean `4.24.0` through the standalone skill and evaluating read-only via `maam precompression` yields [results/proof-refactoring-v2.json](../results/proof-refactoring-v2.json):
+Running the standalone 4-goal group-theory benchmark ([examples/hom_kernel_compression/](../examples/hom_kernel_compression/), extracted from the archived `hom_kernel_evolution` baseline on `archive/experiments`) on Lean `4.24.0` through the standalone skill and evaluating read-only via `maam precompression` yields (full JSON in `archive/experiments:results/proof-refactoring-v2.json` and Release `v0.2.0`):
 
 - **Source tokens:** `1985 → 1651` (`-334` tokens, matching v1 while also dropping 4 redundant transitive `import Base` lines).
-- **UTF-8 source bytes:** `7756 → 6776` (`-980` bytes); **joint `zlib-9`:** `1786 → 1660` (`-126` bytes).
+- **UTF-8 source bytes:** `-980` bytes (`7756 → 6776` on the archived bundle; `7766 → 6786` on `examples/hom_kernel_compression/`); **joint `zlib-9`:** `1786 → 1660` (`-126` bytes on the archived bundle; `1779 → 1663` on the standalone fixture).
 - **Kernel verification:** all 4 goals preserved, zero axioms/sorry, `CompressedShared.shared_1` reached by all 4 targets and `CompressedShared.shared_2` reached by 2 targets, and downstream `maam precompression` bookkeeping identities verified.
 
 Additionally verified on Lean `4.28.0` multi-module projects (dead-declaration tree-shaking, redundant import removal, local rewrites, and Challenge-Solution rejection of injected `sorry` and weakened theorem signatures).

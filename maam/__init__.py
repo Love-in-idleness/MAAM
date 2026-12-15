@@ -5,4 +5,4 @@ from .corpus import Corpus, CorpusError
 from .proofs import ProofSystem
 
 __all__ = ["Calculator", "Corpus", "CorpusError", "ProofSystem", "direct_metrics"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"

@@ -11,7 +11,7 @@ MAAM 将**证明生产**、**证明压缩**、**只读指标评价**与**历史�
 | **1. 证明生产与迁移** | 任意外部求解器、人类作者或 [skills/evaluate-theory-package/](../skills/evaluate-theory-package/SKILL.md) | 产出可编译的 Lean 4 证明与候选理论包，并在外部记录模型与调用成本 | `maam/` 核心包零内置供应商 SDK 与 API 计费状态机 |
 | **2. 证明压缩与重构** | [skills/compress-lean-proofs/](../skills/compress-lean-proofs/SKILL.md)（由 [.agents/skills.json](../.agents/skills.json) 自动发现） | 死声明裁剪、冗余导入收敛、局部重写、跨模块共享引理抽取及 Challenge-Solution 内核等价门禁（`VerifyEquiv.lean`） | 零 `maam` 导入；单向导出只读收据与 `study.json` |
 | **3. 只读评价引擎（`maam/`）** | [maam/](../maam/)（约 4,440 行 Python + 5 个 Lean 核验/导出脚本） | 计算静态兴趣指标（`T0`/`I0`/`I1`/`E_F`）、整包联合字节压缩（`zlib-9`/`bzip2-9`）、三段式分账、理论包核验/消融与多仓库跨论文复用审计 | 纯只读评价器；不含证明改写器与大模型调用代码 |
-| **4. 历史实验与发布归档** | `results/`、`experiments/`、Git 标签 `v0.1.0` | 保存不可变的历史结果证据与拆分前完整一体架构（`v0.1.0`） | 以输入数据 SHA-256 与账本重算校验，不再用僵化的脚本字节自锁阻碍迭代 |
+| **4. 历史实验与发布归档** | `archive/experiments` 分支、`v0.1.0` 标签、GitHub Releases（`v0.2.0`+） | 在 `main` 之外永久保存历史 `experiments/`、原始 `results/`、完整 `reports/` 与拆分前控制器（`v0.1.0`）；Release 仅发布验证结果与可视化图表 | 以输入数据 SHA-256 与账本重算校验，不再用僵化的脚本字节自锁阻碍迭代 |
 
 ## `maam/` 内部四层无倒挂依赖结构
 
@@ -24,6 +24,13 @@ MAAM 将**证明生产**、**证明压缩**、**只读指标评价**与**历史�
 
 - **严格强校验**：输入源码与清单指纹（`experiment_sha256`、`suite_sha256`、`package_sha256`、`source_sha256`、`study_sha256`、`cohort_manifest_sha256`）、封印记录完整性、Lean 内核目标等价与公理策略。
 - **仅作信息溯源**：工具版本号（`tool_version`）、`git_commit` 以及历史归档记录中的 `evaluator_sha256` / `checker_sha256`。代码修复与迭代由 Git 提交和 Release 标签（如 `v0.1.0`）追踪，不再因为修 bug 改变脚本字节而阻断历史账本回放或既有会话读取。
+
+## 分支分层与 Release 存储策略
+
+- **`main` 分支**：仅维护纯净工程代码（`maam/`）、独立 Agent Skills（`skills/`）、核心中英文文档（`docs/`）与 CI 必需的最小活跃夹具（`examples/`、4 个活跃 `experiments/*` 套件及确定性回归基线 `results/`）。
+- **`archive/experiments` 分支**：永久只追加归档全部 15 个冻结 `experiments/` 套件、全部 64 份历史与 v2 `results/` 证据（含 `independent/`、`evolution/`、`ablation/`、`migration/`）以及完整 `reports/` 分析报告（Mathlib 与有限幺半群）。
+- **`data/` 目录**：本地临时运行产物目录，保持 `.gitignore` 忽略。
+- **GitHub Releases（`v0.2.0` 起）**：仅附带经验证的跑通结果包与由 [scripts/generate_release_charts.py](../scripts/generate_release_charts.py) 基于真实 JSON 生成的可视化图表。
 
 ## 历史拆分模块的归档位置
 

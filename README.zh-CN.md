@@ -30,12 +30,12 @@ python -m maam rank --corpus examples/toy_corpus.json --format text
 - [证明预压缩与整包分账](docs/PROOF_PRECOMPRESSION.md) — 只读完整路线计量入口（`maam precompression --study ...`），共享模块计一次，区分可选采用、完整建库与已建库复用。
 - [独立证明压缩 Skill 指南](docs/PROOF_COMPRESSION_SKILL.zh-CN.md) — 零 `maam` 依赖的独立证明压缩管线（`skills/compress-lean-proofs/`），支持死声明裁剪、冗余导入收敛、局部重写、跨模块共享引理抽取与向 MAAM 的只读交接。
 - [跨论文理论包复用与多仓库 Lean 4 接入](docs/EXTERNAL_REUSE.zh-CN.md) — 面向 `PaperLib` / `formal-papers` 等外部 Lake 仓库群的跨论文复用发现、三类公理分层内核审计与整包压缩计量（`maam external-discover`、`maam external-reuse`）。
-- [固定快照复现指南](docs/REPRODUCTION.zh-CN.md) — Mathlib 固定快照（`d167cc6dc962ab340507362ea2f4bcfcff44f01b`）与单子覆盖实验（[实验摘要](reports/mathlib/summary.json)、[复现状态](results/reproduction_status.json)）。
+- [固定快照复现指南](docs/REPRODUCTION.zh-CN.md) — Mathlib 固定快照（`d167cc6dc962ab340507362ea2f4bcfcff44f01b`）与单子覆盖实验（[复现状态](results/reproduction_status.json)；完整 `reports/` 归档于 `archive/experiments` 分支与 `v0.2.0` Release）。
 
 ## 当前进展
 
-- **已实现**：双管道解耦架构：（1）独立证明压缩 Skill（`skills/compress-lean-proofs/`，经 `.agents/skills.json` 自动发现），承担死声明裁剪、冗余导入收敛、局部压缩、跨模块共享引理抽取与 Challenge-Solution 内核核验；（2）瘦身后的 MAAM 纯评价与核算核心（静态指标、Lean 导出、同态/核迁移、包消融、`maam precompression` 整包分账、`maam external-reuse` 跨论文审计与离线 `zlib`/`bzip2` 整包计量）。拆分前的一体版本已封存于 `v0.1.0` Release。
-- **已观测**：在 M1 同态/核参考迁移中，局部证明体从 `77` 缩至 `29` 个源码 token，但计入候选包后非共享源码从 `89` 增至 `353` token；在四题群论开发集上，独立 Skill 将归档旧证从 `1985` 压至 `1651` token / `7756 → 6776` 字节 / `1786 → 1660` 联合 `zlib-9` 字节，并经只读交接通过 `maam precompression` 核验（[proof-refactoring-v2.json](results/proof-refactoring-v2.json)；历史 `v1` 归档见 [proof-refactoring-v1.json](results/proof-refactoring-v1.json)）。
+- **已实现**：四管道解耦架构：（1）独立证明压缩 Skill（`skills/compress-lean-proofs/`，经 `.agents/skills.json` 自动发现），承担死声明裁剪、冗余导入收敛、局部压缩、跨模块共享引理抽取与 Challenge-Solution 内核核验；（2）瘦身后的 MAAM 纯评价与核算核心（静态指标、Lean 导出、同态/核迁移、包消融、`maam precompression` 整包分账、`maam external-reuse` 跨论文审计与离线 `zlib`/`bzip2` 整包计量）；（3）可复现 Release 图表生成脚本（`scripts/generate_release_charts.py`）。全部历史 `experiments/`、原始 `results/` 与 `reports/` 永久保存于 `archive/experiments` 分支，拆分前的一体版本封存于 `v0.1.0` Release，跑通结果包与可视化图表发布在 GitHub Release（`v0.2.0`+）。
+- **已观测**：在 M1 同态/核参考迁移中，局部证明体从 `77` 缩至 `29` 个源码 token，但计入候选包后非共享源码从 `89` 增至 `353` token；在四题群论基准（[examples/hom_kernel_compression/](examples/hom_kernel_compression/)）上，独立 Skill 将基线证明从 `1985` 压至 `1651` token（净减 `980` UTF-8 字节，归档版 `zlib-9` `1786 → 1660` 字节），并经只读交接通过 `maam precompression` 核验。完整验证 JSON 与结果图表见 `v0.2.0` Release 附件及 `archive/experiments` 分支。
 - **未完成**：旧工具基线充分优化、严格因果概念归因、大范围预留任务迁移、自动多轮候选搜索与学习闭环验收仍待完成。
 
 ## 参考文献

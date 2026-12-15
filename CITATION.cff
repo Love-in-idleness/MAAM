@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "Please cite the two source papers as well as this implementation."
 title: "MAAM: Mathematical-interest metrics calculator"
-version: 0.1.0
-date-released: 2026-10-17
+version: 0.2.0
+date-released: 2026-12-16
 type: software
 license: MIT
 authors:

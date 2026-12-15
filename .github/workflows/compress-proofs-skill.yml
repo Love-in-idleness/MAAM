@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'skills/compress-lean-proofs/**'
+      - 'examples/hom_kernel_compression/**'
       - '.agents/skills.json'
       - 'tests/test_compress_proofs_skill.py'
       - '.github/workflows/compress-proofs-skill.yml'
@@ -29,8 +30,21 @@ jobs:
       - name: Run end-to-end compression skill and handoff to MAAM precompression
         run: |
           python skills/compress-lean-proofs/scripts/compress_pipeline.py run \
-            --maam-suite experiments/hom_kernel_evolution/suite-v2.json \
-            --archive-bundle results/evolution/baseline.json \
+            --project-dir examples/hom_kernel_compression \
+            --background-module Base \
+            --background-module Tasks.KernelGroup \
+            --background-module Tasks.Restriction \
+            --background-module Tasks.Intersection \
+            --background-module Tasks.Words \
+            --module Proofs.KernelGroup \
+            --module Proofs.Restriction \
+            --module Proofs.Intersection \
+            --module Proofs.Words \
+            --target Proofs.KernelGroup.solve \
+            --target Proofs.Restriction.solve \
+            --target Proofs.Intersection.solve \
+            --target Proofs.Words.solve \
+            --study-id hom-kernel-compression-example \
             --workdir "$RUNNER_TEMP/compress-v2" \
             --mode compact
           python skills/compress-lean-proofs/scripts/compress_pipeline.py export-study \
