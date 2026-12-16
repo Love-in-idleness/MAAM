@@ -19,16 +19,24 @@ from .corpus import CorpusError
 
 IGNORED_DIRS = frozenset({".git", ".lake", "build", ".elan", "__pycache__", "node_modules"})
 IMPORT_RE = re.compile(
-    r"^\s*(?:(?:public|private|meta)\s+)*import(?:\s+all)?\s+([A-Za-z_][A-Za-z0-9_'.]*)",
+    r"^[ \t]*(?:(?:public|private|meta)[ \t]+)*import(?:[ \t]+all)?[ \t]+([A-Za-z_][A-Za-z0-9_'.]*)",
     re.MULTILINE,
 )
 AXIOM_DECL_RE = re.compile(
-    r"^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|local|noncomputable|unsafe)\s+)*axiom\s+([A-Za-z_][A-Za-z0-9_'.]*)",
+    r"^[ \t]*(?:@\[[^\]]*\][ \t]*)*(?:(?:public|private|protected|local|noncomputable|unsafe)[ \t]+)*axiom[ \t]+([A-Za-z_][A-Za-z0-9_'.]*)",
     re.MULTILINE,
 )
 MEGATHEOREM_ATTR_RE = re.compile(r"@\[[^\]]*\bmegatheorem\b[^\]]*\]")
+MEGATHEOREM_CMD_RE = re.compile(
+    r"^[ \t]*(?:@\[[^\]]*\][ \t]*)*(?:(?:public|private|protected|local|noncomputable|unsafe)[ \t]+)*megatheorem[ \t]+([A-Za-z_][A-Za-z0-9_'.]*)",
+    re.MULTILINE,
+)
 MEGATHEOREM_COROLLARY_ATTR_RE = re.compile(r"@\[[^\]]*\bmegatheorem_corollary\b[^\]]*\]")
 SORRY_TOKEN_RE = re.compile(r"\b(?:sorry|admit)\b")
+_LEAN_LEX_RE = re.compile(
+    r"/-|--[^\n]*|\"(?:\\[\s\S]|[^\"\\])*(?:\"|$)|(?<![A-Za-z0-9_'])'(?:\\.|[^'\\\n])'"
+)
+_BLOCK_DELIM_RE = re.compile(r"/-|-/")
 
 
 def parse_toolchain_spec(raw: str) -> dict:
@@ -278,73 +286,51 @@ def read_formalization_metadata(project_root: str | Path) -> dict | None:
     }
 
 
+def _blank_preserving_newlines(segment: str) -> str:
+    if "\n" not in segment:
+        return " " * len(segment)
+    return "\n".join(" " * len(part) for part in segment.split("\n"))
+
+
 def strip_lean_comments_and_strings(text: str) -> str:
     """Strip Lean 4 line comments (--), nested block comments (/- ... -/), and string literals."""
-    out = []
-    i = 0
     n = len(text)
-    block_depth = 0
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if block_depth > 0:
-            if ch == "/" and nxt == "-":
-                block_depth += 1
-                out.append("  ")
-                i += 2
-            elif ch == "-" and nxt == "/":
-                block_depth -= 1
-                out.append("  ")
-                i += 2
-            else:
-                out.append("\n" if ch == "\n" else " ")
-                i += 1
-            continue
-        if ch == "/" and nxt == "-":
-            block_depth = 1
-            out.append("  ")
-            i += 2
-            continue
-        if ch == "-" and nxt == "-":
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if ch == "'" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] in "_'")):
-            # Skip Lean char literals such as '"' or '\'' without touching identifier primes (x').
-            if i + 3 < n and text[i + 1] == "\\" and text[i + 3] == "'":
-                out.append("    ")
-                i += 4
-                continue
-            if i + 2 < n and text[i + 1] not in ("'", "\n") and text[i + 2] == "'":
-                out.append("   ")
-                i += 3
-                continue
-        if ch == '"':
-            out.append(" ")
-            i += 1
-            while i < n:
-                if text[i] == "\\" and i + 1 < n:
-                    out.append("  ")
-                    i += 2
-                elif text[i] == '"':
-                    out.append(" ")
-                    i += 1
+    first = _LEAN_LEX_RE.search(text)
+    if first is None:
+        return text
+    out: list[str] = []
+    pos = 0
+    match: re.Match[str] | None = first
+    while match is not None:
+        start = match.start()
+        if start > pos:
+            out.append(text[pos:start])
+        tok = match.group(0)
+        if tok == "/-":
+            depth = 1
+            end = match.end()
+            while depth > 0:
+                dm = _BLOCK_DELIM_RE.search(text, end)
+                if dm is None:
+                    end = n
                     break
-                else:
-                    out.append("\n" if text[i] == "\n" else " ")
-                    i += 1
-            continue
-        out.append(ch)
-        i += 1
+                depth += 1 if dm.group(0) == "/-" else -1
+                end = dm.end()
+            out.append(_blank_preserving_newlines(text[start:end]))
+            pos = end
+        else:
+            end = match.end()
+            out.append(_blank_preserving_newlines(tok))
+            pos = end
+        match = _LEAN_LEX_RE.search(text, pos) if pos < n else None
+    if pos < n:
+        out.append(text[pos:])
     return "".join(out)
 
 
-def extract_imports(text: str) -> list[str]:
-    """Extract ordered, deduplicated Lean module imports ignoring comments and strings."""
-    cleaned = strip_lean_comments_and_strings(text)
-    seen = set()
-    imports = []
+def _extract_imports_from_cleaned(cleaned: str) -> list[str]:
+    seen: set[str] = set()
+    imports: list[str] = []
     for match in IMPORT_RE.finditer(cleaned):
         mod = match.group(1)
         if mod not in seen:
@@ -353,16 +339,27 @@ def extract_imports(text: str) -> list[str]:
     return imports
 
 
-def scan_source_axioms(text: str) -> dict:
-    """Static source-level scan for axiom declarations, megatheorem tags, and sorry/admit."""
-    cleaned = strip_lean_comments_and_strings(text)
+def extract_imports(text: str) -> list[str]:
+    """Extract ordered, deduplicated Lean module imports ignoring comments and strings."""
+    return _extract_imports_from_cleaned(strip_lean_comments_and_strings(text))
+
+
+def _scan_source_axioms_from_cleaned(cleaned: str) -> dict:
     axioms = list(dict.fromkeys(m.group(1) for m in AXIOM_DECL_RE.finditer(cleaned)))
+    mega_decls = list(dict.fromkeys(m.group(1) for m in MEGATHEOREM_CMD_RE.finditer(cleaned)))
+    mega_attr_count = len(MEGATHEOREM_ATTR_RE.findall(cleaned))
     return {
         "axiom_declarations": axioms,
-        "megatheorem_tags": len(MEGATHEOREM_ATTR_RE.findall(cleaned)),
+        "megatheorem_declarations": mega_decls,
+        "megatheorem_tags": mega_attr_count + len(mega_decls),
         "megatheorem_corollary_tags": len(MEGATHEOREM_COROLLARY_ATTR_RE.findall(cleaned)),
         "sorry_or_admit_tokens": len(SORRY_TOKEN_RE.findall(cleaned)),
     }
+
+
+def scan_source_axioms(text: str) -> dict:
+    """Static source-level scan for axiom declarations, megatheorem tags/commands, and sorry/admit."""
+    return _scan_source_axioms_from_cleaned(strip_lean_comments_and_strings(text))
 
 
 def _module_name_for(root: Path, file_path: Path) -> str:
@@ -375,7 +372,8 @@ def _matches_any_prefix(module: str, prefixes: tuple[str, ...] | list[str]) -> b
 
 
 def scan_lean_modules(root: str | Path, *, prefixes: list[str] | tuple[str, ...] | None = None,
-                      src_dir: str | Path | None = None) -> dict[str, dict]:
+                      src_dir: str | Path | None = None,
+                      include_source_bytes: bool = True) -> dict[str, dict]:
     """Scan all .lean modules under root (optionally filtered by module prefixes)."""
     base = (Path(root).resolve() / src_dir).resolve() if src_dir else Path(root).resolve()
     if not base.is_dir():
@@ -397,16 +395,19 @@ def scan_lean_modules(root: str | Path, *, prefixes: list[str] | tuple[str, ...]
                 text = raw.decode("utf-8")
             except UnicodeDecodeError as exc:
                 raise CorpusError(f"Lean source must be valid UTF-8: {fpath}") from exc
-            modules[mod_name] = {
+            cleaned = strip_lean_comments_and_strings(text)
+            row = {
                 "module": mod_name,
                 "path": str(fpath),
                 "relative_path": fpath.relative_to(base).as_posix(),
                 "sha256": digest(raw),
                 "utf8_bytes": len(raw),
-                "imports": extract_imports(text),
-                "static_axioms": scan_source_axioms(text),
-                "source_bytes": raw,
+                "imports": _extract_imports_from_cleaned(cleaned),
+                "static_axioms": _scan_source_axioms_from_cleaned(cleaned),
             }
+            if include_source_bytes:
+                row["source_bytes"] = raw
+            modules[mod_name] = row
     return modules
 
 

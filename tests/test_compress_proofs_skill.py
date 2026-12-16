@@ -434,6 +434,69 @@ class SharedExtractionAndHandoffTests(unittest.TestCase):
             self.assertFalse((artifact / "MyLib" / "Target.olean").exists())
             self.assertFalse((artifact / "OtherLib" / "Keep.olean").exists())
 
+    def test_local_rewrites_handles_block_comments_docstrings_and_strings(self):
+        src = (
+            "/- Copyright header with nested /- block -/ comment\n"
+            "  := by\n"
+            "    exact fake_inside_comment\n"
+            "-/\n"
+            "module\n"
+            "public import Mathlib.Data.List.Basic\n\n"
+            "/-- Docstring mentioning \"quoted string\" -/\n"
+            "public theorem demo_unwrap (n : Nat) : n = n := by\n"
+            "  exact rfl\n\n"
+            "public theorem demo_simpa (a b : Nat) (h_eq : a = b) (h_proof : b = b) : a = b := by\n"
+            "  have h_local := h_proof\n"
+            "  rw [h_eq] at h_local\n"
+            "  exact h_local\n"
+        )
+        updated, applied = local_rewrites.apply_all_local_patterns(src)
+        self.assertGreaterEqual(len(applied), 2)
+        self.assertIn("exact fake_inside_comment", updated)
+        self.assertIn("public theorem demo_unwrap (n : Nat) : n = n := rfl", updated)
+        self.assertIn("simpa only [h_eq] using (h_proof)", updated)
+
+    def test_lean_436_module_system_imports_append_and_public_theorem_grind(self):
+        src = (
+            "/- License -/\n"
+            "module\n\n"
+            "public meta import Lean\n"
+            "public import Mathlib.Data.Set.Basic\n"
+            "import all Foo.Internal\n\n"
+            "public theorem verbose_pub (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by\n"
+            "  have s1 : a = b := h1\n"
+            "  have s2 : b = c := h2\n"
+            "  exact Eq.trans s1 s2\n"
+        )
+        self.assertEqual(
+            _common.scan_imports(src),
+            ["Lean", "Mathlib.Data.Set.Basic", "Foo.Internal"],
+        )
+        appended = compress_pipeline._append_import(src, "CompressedShared")
+        self.assertLess(appended.index("module\n"), appended.index("import CompressedShared\n"))
+        self.assertLess(appended.index("import all Foo.Internal\n"), appended.index("import CompressedShared\n"))
+        removed, ok = tree_shake.remove_import_line(appended, "Lean")
+        self.assertTrue(ok)
+        self.assertNotIn("public meta import Lean", removed)
+        grind_src, info = local_rewrites.replace_theorem_proof_with_grind(src, "verbose_pub")
+        self.assertTrue(info["matched"])
+        self.assertIn("public theorem verbose_pub (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by grind", grind_src)
+
+    def test_local_rewrites_respects_100_char_line_limit_and_import_blank_collapse(self):
+        long_sig = (
+            "theorem long_signature_name_for_mathlib_style_lint (a b c : Nat) (h1 : a = b) : a = b := by\n"
+            "  exact Eq.trans h1 rfl\n"
+        )
+        unwrapped, info = local_rewrites.apply_tactic_pattern(long_sig, "unwrap_single_exact")
+        self.assertTrue(info["matched"])
+        self.assertTrue(all(len(line) <= 100 for line in unwrapped.splitlines()))
+        self.assertIn(":=\n  Eq.trans h1 rfl\n", unwrapped)
+
+        import_src = "module\n\npublic import A\n\nimport B\n\n/-! doc -/\n"
+        trimmed, removed = tree_shake.remove_import_line(import_src, "B")
+        self.assertTrue(removed)
+        self.assertNotIn("\n\n\n", trimmed)
+
 
 if __name__ == "__main__":
     unittest.main()

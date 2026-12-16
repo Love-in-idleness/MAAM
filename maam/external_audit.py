@@ -68,9 +68,12 @@ def audit_paper_lean(
     expected_tc = paper.get("toolchain") or pkg.get("toolchain")
     executable = resolve_lean_binary(expected_tc, lean)
     lean_bin_dir = str(Path(executable).resolve().parent)
+    lean_sysroot = Path(executable).resolve().parent.parent
 
     env = os.environ.copy()
     env["PATH"] = lean_bin_dir + (os.pathsep + env["PATH"] if env.get("PATH") else "")
+    if (lean_sysroot / "lib" / "lean").is_dir():
+        env["LEAN_SYSROOT"] = str(lean_sysroot)
     if expected_tc and isinstance(expected_tc.get("raw"), str):
         env["ELAN_TOOLCHAIN"] = expected_tc["raw"]
     version_str = check_lean_version(executable, expected_tc, env)

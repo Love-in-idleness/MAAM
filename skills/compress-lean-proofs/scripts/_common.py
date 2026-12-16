@@ -25,7 +25,10 @@ VERIFY_EQUIV = LEAN_DIR / "VerifyEquiv.lean"
 REFACTOR_SITES = LEAN_DIR / "RefactorSites.lean"
 CORE_AXIOMS = ("propext", "Classical.choice", "Quot.sound")
 
-_IMPORT_RE = re.compile(r"^\s*(?:public\s+)?import\s+([A-Za-z0-9_.'-]+)", re.MULTILINE)
+_IMPORT_RE = re.compile(
+    r"^\s*(?:(?:public|private|meta)\s+)*import(?:\s+all)?\s+([A-Za-z0-9_.'-]+)",
+    re.MULTILINE,
+)
 _VERSION_RE = re.compile(r"version\s+(\d+)\.(\d+)\.(\d+)(?:-[A-Za-z0-9.]+)?")
 
 

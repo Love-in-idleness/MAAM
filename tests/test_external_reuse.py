@@ -384,6 +384,47 @@ end Papers.WithSorry
             self.assertEqual(list(pkg.rglob("*.olean")), [])
             self.assertEqual(list(period.rglob("*.olean")), [])
 
+    def test_megatheorem_command_public_axiom_and_fast_comment_stripping(self):
+        from maam.lake_project import extract_imports, scan_lean_modules, scan_source_axioms, strip_lean_comments_and_strings
+
+        src = (
+            "/- Header /- nested block comment\n"
+            "import Fake.Nested\n"
+            "megatheorem fake_pillar : True\n"
+            "-/ still comment\n"
+            "axiom fake_ax : True\n"
+            "-/\n"
+            "module\n"
+            "public meta import Lean\n"
+            "public import Mathlib.Data.List.Basic\n"
+            "import all PaperLib.Base\n"
+            'def quoteCheck (x\' : Nat) : String := "axiom not_an_axiom; sorry"\n'
+            "def charCheck : Char := '\"'\n"
+            "public axiom explicit_pub_ax : True\n"
+            "megatheorem real_pillar (n : Nat) : n = n\n"
+            "@[simp, megatheorem_corollary]\n"
+            "public theorem cor_thm (n : Nat) : n = n := real_pillar n\n"
+        )
+        cleaned = strip_lean_comments_and_strings(src)
+        self.assertIn("x'", cleaned)
+        self.assertNotIn("Fake.Nested", cleaned)
+        self.assertNotIn("not_an_axiom", cleaned)
+        self.assertEqual(extract_imports(src), ["Lean", "Mathlib.Data.List.Basic", "PaperLib.Base"])
+        sa = scan_source_axioms(src)
+        self.assertEqual(sa["axiom_declarations"], ["explicit_pub_ax"])
+        self.assertEqual(sa["megatheorem_declarations"], ["real_pillar"])
+        self.assertEqual(sa["megatheorem_tags"], 1)
+        self.assertEqual(sa["megatheorem_corollary_tags"], 1)
+        self.assertEqual(sa["sorry_or_admit_tokens"], 0)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root / "PaperLib/Demo.lean", src)
+            mods = scan_lean_modules(root, prefixes=["PaperLib"], include_source_bytes=False)
+            self.assertIn("PaperLib.Demo", mods)
+            self.assertNotIn("source_bytes", mods["PaperLib.Demo"])
+            self.assertEqual(mods["PaperLib.Demo"]["static_axioms"]["megatheorem_declarations"], ["real_pillar"])
+
 
 if __name__ == "__main__":
     unittest.main()

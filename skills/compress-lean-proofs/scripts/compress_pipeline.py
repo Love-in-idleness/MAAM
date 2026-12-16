@@ -91,12 +91,29 @@ def _append_import(source_text: str, module_name: str) -> str:
         return source_text
     lines = source_text.splitlines(keepends=True)
     insert_at = 0
+    block_depth = 0
     for idx, line in enumerate(lines):
         stripped = line.strip()
-        if stripped.startswith(("import ", "public import ")):
+        if block_depth > 0:
+            block_depth += line.count("/-") - line.count("-/")
+            if block_depth < 0:
+                block_depth = 0
             insert_at = idx + 1
-        elif stripped and not stripped.startswith("--"):
-            break
+            continue
+        if not stripped or stripped.startswith("--"):
+            continue
+        if stripped.startswith("/-"):
+            block_depth = line.count("/-") - line.count("-/")
+            if block_depth < 0:
+                block_depth = 0
+            insert_at = idx + 1
+            continue
+        if stripped in ("prelude", "module") or re.match(
+            r"^(?:(?:public|private|meta)\s+)*import(?:\s+all)?\s+", stripped
+        ):
+            insert_at = idx + 1
+            continue
+        break
     lines.insert(insert_at, f"import {module_name}\n")
     return "".join(lines)
 

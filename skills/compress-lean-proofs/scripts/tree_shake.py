@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import re
 
-_IMPORT_LINE_RE = re.compile(r"^(\s*(?:public\s+)?import\s+([A-Za-z0-9_.'-]+)\s*(?:--.*)?)$")
+_IMPORT_LINE_RE = re.compile(
+    r"^(\s*(?:(?:public|private|meta)\s+)*import(?:\s+all)?\s+([A-Za-z0-9_.'-]+)\s*(?:--.*)?)$"
+)
 
 
 def dead_declarations_by_module(
@@ -94,7 +96,10 @@ def remove_import_line(source_text: str, module_name: str) -> tuple[str, bool]:
             removed = True
             continue
         out.append(line)
-    return "".join(out), removed
+    result = "".join(out)
+    if removed:
+        result = re.sub(r"\n{3,}", "\n\n", result)
+    return result, removed
 
 
 def candidate_redundant_imports(

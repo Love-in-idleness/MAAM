@@ -55,7 +55,7 @@ def parseTargets (obj : Json) : Except String (List Target) := do
     for item in items do
       let name : String ← item.getObjValAs? String "name"
       let expected : String ← item.getObjValAs? String "expected"
-      out := out ++ [{ name, expected }]
+      out := out ++ [{ name := name, expected := expected }]
     return out
   | .ok _ => throw "targets must be a JSON array"
 
@@ -67,7 +67,7 @@ def parseSources (obj : Json) : Except String (List SourceFile) := do
     for item in items do
       let moduleName : String ← item.getObjValAs? String "moduleName"
       let path : String ← item.getObjValAs? String "path"
-      out := out ++ [{ moduleName, path }]
+      out := out ++ [{ moduleName := moduleName, path := path }]
     return out
   | .ok _ => throw "sources must be a JSON array"
 

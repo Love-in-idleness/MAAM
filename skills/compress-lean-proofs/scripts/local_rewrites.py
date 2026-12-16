@@ -89,6 +89,8 @@ def compact_local(text: str, sites: list[dict]) -> tuple[str, list[dict]]:
             applied.append({"kind": "delete_dead_have", "name": site["name"], "start": site["start"]})
             continue
         candidate = f"have {site['name']} : {site['type']} := {site['term']}"
+        if "\n" not in candidate and len(indent_str) + len(candidate) > 100:
+            candidate = f"have {site['name']} : {site['type']} :=\n  {site['term']}"
         candidate = candidate.replace("\n", "\n" + indent_str + "  ")
         if len(candidate.encode("utf-8")) < site["stop"] - site["start"]:
             edits.append((site, candidate))
@@ -114,54 +116,132 @@ def _balanced_single_line(text: str, *, single_rule: bool = False) -> bool:
     return not stack
 
 
+_LEAN_MASK_RE = re.compile(
+    r"/-|--[^\n]*|\"(?:\\[\s\S]|[^\"\\])*(?:\"|$)|(?<![A-Za-z0-9_'])'(?:\\.|[^'\\\n])'"
+)
+_BLOCK_DELIM_RE = re.compile(r"/-|-/")
+
+
+def _mask_comments_and_strings(text: str) -> str:
+    """Return a same-length copy of `text` with Lean comments and string literals replaced by spaces."""
+    first = _LEAN_MASK_RE.search(text)
+    if first is None:
+        return text
+    n = len(text)
+    out: list[str] = []
+    pos = 0
+    match: re.Match[str] | None = first
+    while match is not None:
+        start = match.start()
+        if start > pos:
+            out.append(text[pos:start])
+        tok = match.group(0)
+        if tok == "/-":
+            depth = 1
+            end = match.end()
+            while depth > 0:
+                dm = _BLOCK_DELIM_RE.search(text, end)
+                if dm is None:
+                    end = n
+                    break
+                depth += 1 if dm.group(0) == "/-" else -1
+                end = dm.end()
+            seg = text[start:end]
+            pos = end
+        else:
+            seg = tok
+            pos = match.end()
+        out.append("\n".join(" " * len(p) for p in seg.split("\n")) if "\n" in seg else " " * len(seg))
+        match = _LEAN_MASK_RE.search(text, pos) if pos < n else None
+    if pos < n:
+        out.append(text[pos:])
+    return "".join(out)
+
+
 def apply_tactic_pattern(text: str, pattern_name: str) -> tuple[str, dict]:
     """Apply one deterministic local source rewrite pattern across supported lines."""
     if pattern_name not in LOCAL_PATTERN_SPECS:
         raise CompressionError(f"unknown local rewrite pattern: {pattern_name}")
-    if any(tok in text for tok in ("/-", "-/", '"')):
-        return text, {"pattern": pattern_name, "matched": False, "reason": "skipped block comment or string literal"}
+    masked = _mask_comments_and_strings(text)
 
     regex, _ = LOCAL_PATTERN_SPECS[pattern_name]
     if pattern_name == "simpa_local_hypothesis":
-        for match in regex.finditer(text):
-            expr = match["expression"].strip()
-            rules = match["rules"].strip()
+        for match in regex.finditer(masked):
+            raw_slice = text[match.start() : match.end()]
+            if any(tok in raw_slice for tok in ("/-", "-/", "--", '"')):
+                continue
+            raw_match = regex.match(raw_slice)
+            if not raw_match:
+                continue
+            expr = raw_match["expression"].strip()
+            rules = raw_match["rules"].strip()
             if _balanced_single_line(expr) and _balanced_single_line(rules):
-                repl = f"{match['indent']}simpa only [{rules}] using ({expr}){match['ending']}"
+                one_line = f"{raw_match['indent']}simpa only [{rules}] using ({expr})"
+                if len(one_line) > 100:
+                    repl = f"{raw_match['indent']}simpa only [{rules}] using\n{raw_match['indent']}  ({expr}){raw_match['ending']}"
+                else:
+                    repl = f"{one_line}{raw_match['ending']}"
                 updated = text[: match.start()] + repl + text[match.end() :]
                 return updated, {"pattern": pattern_name, "matched": True, "line": text.count("\n", 0, match.start()) + 1}
         return text, {"pattern": pattern_name, "matched": False}
 
     if pattern_name == "simpa_rewrite_exact":
-        for match in regex.finditer(text):
-            expr = match["expression"].strip()
-            val = match["value"].strip()
+        for match in regex.finditer(masked):
+            raw_slice = text[match.start() : match.end()]
+            if any(tok in raw_slice for tok in ("/-", "-/", "--", '"')):
+                continue
+            raw_match = regex.match(raw_slice)
+            if not raw_match:
+                continue
+            expr = raw_match["expression"].strip()
+            val = raw_match["value"].strip()
             if _balanced_single_line(expr, single_rule=True) and _balanced_single_line(val):
-                repl = f"{match['indent']}simpa only [{expr}] using ({val}){match['ending']}"
+                one_line = f"{raw_match['indent']}simpa only [{expr}] using ({val})"
+                if len(one_line) > 100:
+                    repl = f"{raw_match['indent']}simpa only [{expr}] using\n{raw_match['indent']}  ({val}){raw_match['ending']}"
+                else:
+                    repl = f"{one_line}{raw_match['ending']}"
                 updated = text[: match.start()] + repl + text[match.end() :]
                 return updated, {"pattern": pattern_name, "matched": True, "line": text.count("\n", 0, match.start()) + 1}
         return text, {"pattern": pattern_name, "matched": False}
 
     if pattern_name == "unwrap_single_exact":
-        for match in regex.finditer(text):
-            term = match["term"].strip()
+        for match in regex.finditer(masked):
+            raw_slice = text[match.start() : match.end()]
+            if any(tok in raw_slice for tok in ("/-", "-/", "--", '"')):
+                continue
+            raw_match = regex.match(raw_slice)
+            if not raw_match:
+                continue
+            term = raw_match["term"].strip()
             # Ensure the following line is not more indented (no further tactics in this by-block).
-            after = text[match.end() :]
+            after = masked[match.end() :]
             next_line = after.splitlines()[0] if after else ""
-            if next_line.strip() and len(next_line) - len(next_line.lstrip(" \t")) >= len(match["indent"]):
+            if next_line.strip() and len(next_line) - len(next_line.lstrip(" \t")) >= len(raw_match["indent"]):
                 continue
             if _balanced_single_line(term) and not term.startswith("by"):
-                repl = f":= {term}{match['ending']}"
+                line_start = text.rfind("\n", 0, match.start()) + 1
+                prefix_len = match.start() - line_start
+                if prefix_len + len(f":= {term}") > 100:
+                    repl = f":=\n{raw_match['indent']}{term}{raw_match['ending']}"
+                else:
+                    repl = f":= {term}{raw_match['ending']}"
                 updated = text[: match.start()] + repl + text[match.end() :]
                 return updated, {"pattern": pattern_name, "matched": True, "line": text.count("\n", 0, match.start()) + 1}
         return text, {"pattern": pattern_name, "matched": False}
 
     if pattern_name == "merge_consecutive_intros":
-        for match in regex.finditer(text):
-            first = match["first"].strip()
-            second = match["second"].strip()
+        for match in regex.finditer(masked):
+            raw_slice = text[match.start() : match.end()]
+            if any(tok in raw_slice for tok in ("/-", "-/", "--", '"')):
+                continue
+            raw_match = regex.match(raw_slice)
+            if not raw_match:
+                continue
+            first = raw_match["first"].strip()
+            second = raw_match["second"].strip()
             if _balanced_single_line(first) and _balanced_single_line(second):
-                repl = f"{match['indent']}intro {first} {second}{match['ending']}"
+                repl = f"{raw_match['indent']}intro {first} {second}{raw_match['ending']}"
                 updated = text[: match.start()] + repl + text[match.end() :]
                 return updated, {"pattern": pattern_name, "matched": True, "line": text.count("\n", 0, match.start()) + 1}
         return text, {"pattern": pattern_name, "matched": False}
@@ -214,13 +294,13 @@ def parse_lean_diagnostics(output_text: str) -> dict:
 
 
 _THM_HEADER_RE = re.compile(
-    r"^(?P<indent>[ \t]*)(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe)\s+)*"
+    r"^(?P<indent>[ \t]*)(?:@\[[^\]]*\]\s*)*(?:(?:public|private|protected|noncomputable|unsafe|meta)\s+)*"
     r"(?:theorem|lemma)\s+(?P<name>[A-Za-z_][A-Za-z0-9_.']*)\b"
 )
 _TOP_DECL_STARTERS = (
-    "theorem ", "lemma ", "def ", "abbrev ", "private ", "protected ",
-    "noncomputable ", "unsafe ", "end ", "end\n", "end\r", "namespace ",
-    "section ", "section\n", "section\r", "structure ", "inductive ",
+    "theorem ", "lemma ", "def ", "abbrev ", "public ", "private ", "protected ",
+    "noncomputable ", "unsafe ", "meta ", "megatheorem ", "end ", "end\n", "end\r",
+    "namespace ", "section ", "section\n", "section\r", "structure ", "inductive ",
     "class ", "instance ", "axiom ", "example ", "open ", "set_option ",
     "attribute ", "@[", "#", "/--", "mutual", "variable ", "universe ",
 )
