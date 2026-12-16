@@ -33,6 +33,7 @@ _AUX_SUFFIXES = (
     ".sizeOf_spec",
     ".inj",
     ".injEq",
+    ".congr_simp",
 )
 
 
@@ -106,6 +107,7 @@ def analyze_local_cone(
             aux_to_parent[f"{d['name']}.mk"] = d["name"]
 
     direct_deps: dict[str, set[str]] = {n: set() for n in user_names}
+    sig_deps: dict[str, set[str]] = {n: set() for n in user_names}
     callers: dict[str, set[str]] = {n: set() for n in user_names}
     for d in user_decls:
         u = d["name"]
@@ -114,6 +116,10 @@ def analyze_local_cone(
             if mapped in user_names and mapped != u:
                 direct_deps[u].add(mapped)
                 callers[mapped].add(u)
+        for dep in d.get("signature_dependencies", ()):
+            mapped = aux_to_parent.get(dep, dep)
+            if mapped in user_names and mapped != u:
+                sig_deps[u].add(mapped)
 
     # Role summary
     role_counts: dict[str, int] = defaultdict(int)
@@ -323,17 +329,184 @@ def analyze_local_cone(
                 }
             )
 
-        # 4. Genuine shared core keepers (in_degree >= 2)
-        if len(live_callers) >= 2:
+    # 4. Dissolvable Abstraction Clusters (Definition Layers + Exclusive Dominated Proof Subtrees)
+    open_names = {
+        d["name"]
+        for d in user_decls
+        if (d.get("role") or ("dead" if d.get("is_dead") else "open_intermediate")) == "open_intermediate"
+        and d["module"] not in protected_modules
+    }
+    live_callers_map: dict[str, list[str]] = {
+        n: sorted(c for c in callers[n] if c in base_live) for n in user_names
+    }
+    _DEF_KINDS = {"definition", "structure", "inductive", "opaque"}
+
+    def _sig_reaches(start: str, target: str) -> bool:
+        seen_s: set[str] = set()
+        stk = list(sig_deps.get(start, ()))
+        while stk:
+            cur = stk.pop()
+            if cur == target:
+                return True
+            if cur in seen_s or cur not in open_names:
+                continue
+            seen_s.add(cur)
+            stk.extend(sig_deps.get(cur, ()))
+        return False
+
+    def _absorb_exclusive_helpers(cluster: set[str], forbidden: set[str]) -> set[str]:
+        changed = True
+        cur = set(cluster)
+        while changed:
+            changed = False
+            for w in sorted(open_names - cur - forbidden):
+                w_callers = live_callers_map.get(w, [])
+                if w_callers and all(c in cur for c in w_callers):
+                    cur.add(w)
+                    changed = True
+        return cur
+
+    # 4a. Non-pinned intermediate definition layers (e.g. pluralityDiff + diffCount, finModShift + gridShiftEquiv)
+    open_defs = sorted(n for n in open_names if decl_by_name[n]["kind"] in _DEF_KINDS)
+    raw_shells: list[set[str]] = []
+    for def_name in open_defs:
+        shell = {def_name}
+        for u in open_names:
+            if u != def_name and _sig_reaches(u, def_name):
+                shell.add(u)
+        shell = _absorb_exclusive_helpers(shell, set())
+        raw_shells.append(shell)
+
+    # Merge overlapping definition shells (union-find via iterative merge).
+    merged_def_clusters: list[set[str]] = []
+    for sh in raw_shells:
+        overlaps = [idx for idx, existing in enumerate(merged_def_clusters) if existing & sh]
+        if not overlaps:
+            merged_def_clusters.append(set(sh))
+        else:
+            combined = set(sh)
+            for idx in reversed(overlaps):
+                combined |= merged_def_clusters.pop(idx)
+            merged_def_clusters.append(combined)
+
+    # Second-pass absorption for each merged definition layer without stealing from other def layers.
+    for idx in range(len(merged_def_clusters)):
+        other_defs = set().union(*(merged_def_clusters[j] for j in range(len(merged_def_clusters)) if j != idx))
+        merged_def_clusters[idx] = _absorb_exclusive_helpers(merged_def_clusters[idx], other_defs)
+
+    claimed_by_def_layers: set[str] = set().union(*merged_def_clusters) if merged_def_clusters else set()
+
+    # 4b. Maximal exclusive dominated proof clusters outside definition layers
+    # (e.g. grid_shift_inGrid_card_ge dominating card_1d_shift_ge + one_sub_sum_le_prod).
+    raw_proof_clusters: list[tuple[str, set[str]]] = []
+    for u in sorted(open_names - claimed_by_def_layers):
+        excl = (base_live - _reachable_without(u)) & (open_names - claimed_by_def_layers)
+        if len(excl) >= 2:
+            raw_proof_clusters.append((u, excl))
+    # Keep only maximal (non-strict-subset) dominated clusters.
+    maximal_proof_clusters: list[tuple[str, set[str]]] = []
+    for u, excl in raw_proof_clusters:
+        if any(excl < other_excl for _, other_excl in raw_proof_clusters):
+            continue
+        maximal_proof_clusters.append((u, excl))
+
+    def _build_cluster_record(kind: str, members_set: set[str], explicit_exits: list[str] | None = None) -> dict:
+        ordered = sorted(
+            members_set,
+            key=lambda n: (decl_by_name[n]["module"], decl_by_name[n].get("start_line") or 0, n),
+        )
+        internal_defs = [n for n in ordered if decl_by_name[n]["kind"] in _DEF_KINDS]
+        internal_lemmas = [n for n in ordered if n not in set(internal_defs)]
+        if explicit_exits is not None:
+            exits = [n for n in ordered if n in set(explicit_exits)]
+        else:
+            exits = [n for n in ordered if any(c not in members_set for c in live_callers_map.get(n, []))]
+        ext_callers = sorted(
+            {
+                c
+                for m in ordered
+                for c in live_callers_map.get(m, [])
+                if c not in members_set
+            }
+        )
+        total_lines = sum(_decl_lines(decl_by_name[n]) for n in ordered)
+        total_expr = sum(int(decl_by_name[n].get("expr_nodes", 0)) for n in ordered)
+        exit_sig_nodes = sum(int(decl_by_name[n].get("signature_expr_nodes", 0)) for n in exits) or 1
+        modules_involved = sorted({decl_by_name[n]["module"] for n in ordered})
+        if kind == "def_layer":
+            def_names = [decl_by_name[n].get("display_name", n).split(".")[-1] for n in internal_defs]
+            hint = (
+                f"Intermediate def layer {def_names} is NOT in root target types. "
+                f"Dissolve these internal definitions and replace their {len(ordered)}-decl shell "
+                f"with a direct proof/witness for the {len(exits)} exit edge(s) into external callers."
+            )
+        else:
+            exit_names = [decl_by_name[n].get("display_name", n).split(".")[-1] for n in exits]
+            inner_names = [decl_by_name[n].get("display_name", n).split(".")[-1] for n in ordered if n not in set(exits)]
+            hint = (
+                f"Exclusive proof bottleneck behind {exit_names}: unroll and dissolve {inner_names} "
+                f"to cancel round-trip intermediate constructions and prove {exit_names} directly."
+            )
+        return {
+            "id": "",  # assigned after sorting
+            "kind": kind,
+            "modules": modules_involved,
+            "member_count": len(ordered),
+            "members": ordered,
+            "member_display_names": [decl_by_name[n].get("display_name", n) for n in ordered],
+            "member_ranges": [
+                {
+                    "name": n,
+                    "display_name": decl_by_name[n].get("display_name", n),
+                    "module": decl_by_name[n]["module"],
+                    "kind": decl_by_name[n]["kind"],
+                    "start_line": decl_by_name[n].get("start_line"),
+                    "end_line": decl_by_name[n].get("end_line"),
+                    "lines": _decl_lines(decl_by_name[n]),
+                    "expr_nodes": int(decl_by_name[n].get("expr_nodes", 0)),
+                }
+                for n in ordered
+            ],
+            "internal_defs": [decl_by_name[n].get("display_name", n) for n in internal_defs],
+            "internal_lemmas": [decl_by_name[n].get("display_name", n) for n in internal_lemmas],
+            "exit_nodes": exits,
+            "exit_display_names": [decl_by_name[n].get("display_name", n) for n in exits],
+            "external_callers": [decl_by_name[c].get("display_name", c) for c in ext_callers],
+            "total_lines": total_lines,
+            "total_expr_nodes": total_expr,
+            "exit_signature_expr_nodes": exit_sig_nodes,
+            "leverage_ratio": round(total_expr / exit_sig_nodes, 2),
+            "dissolution_hint": hint,
+        }
+
+    dissolvable_clusters: list[dict] = []
+    for cl in merged_def_clusters:
+        if len(cl) >= 2 or sum(int(decl_by_name[n].get("expr_nodes", 0)) for n in cl) >= 150:
+            dissolvable_clusters.append(_build_cluster_record("def_layer", cl))
+    for exit_node, cl in maximal_proof_clusters:
+        dissolvable_clusters.append(_build_cluster_record("proof_bottleneck_cluster", cl, explicit_exits=[exit_node]))
+
+    dissolvable_clusters.sort(key=lambda r: (-r["total_expr_nodes"], -r["total_lines"], r["member_display_names"][0]))
+    for idx, cl in enumerate(dissolvable_clusters, start=1):
+        cl["id"] = f"C{idx}"
+
+    all_cluster_members: set[str] = set().union(*(set(cl["members"]) for cl in dissolvable_clusters)) if dissolvable_clusters else set()
+
+    # 4c. Cross-cluster small reused helpers ONLY (never mark dissolvable def layers or huge theorems as "keepers"!).
+    for name in sorted(open_names - all_cluster_members):
+        d = decl_by_name[name]
+        lines = _decl_lines(d)
+        live_callers = live_callers_map.get(name, [])
+        if d["kind"] == "theorem" and len(live_callers) >= 2 and lines <= 30:
             shared_keepers.append(
                 {
                     "name": name,
                     "display_name": d.get("display_name", name),
-                    "module": mod,
+                    "module": d["module"],
                     "kind": d["kind"],
                     "in_degree": len(live_callers),
                     "lines": lines,
-                    "expr_nodes": expr_nodes,
+                    "expr_nodes": int(d.get("expr_nodes", 0)),
                     "callers": [decl_by_name[c].get("display_name", c) for c in live_callers],
                 }
             )
@@ -404,6 +577,7 @@ def analyze_local_cone(
             "lines_by_role": dict(role_lines),
             "expr_nodes_by_role": dict(role_expr),
             "dead_count": len(dead_candidates),
+            "dissolvable_cluster_count": len(dissolvable_clusters),
             "unroll_inline_count": len(unroll_candidates),
             "weaken_interface_count": len(weaken_candidates),
             "bypass_bottleneck_count": len(bypass_candidates),
@@ -432,6 +606,7 @@ def analyze_local_cone(
             for d in user_decls
             if d.get("role") == "statement_pinned"
         ],
+        "dissolvable_abstraction_clusters": dissolvable_clusters[:max_hotspots],
         "dead_branch_candidates": dead_candidates[:max_hotspots],
         "unroll_inline_candidates": unroll_candidates[:max_hotspots],
         "weaken_interface_candidates": weaken_candidates[:max_hotspots],
@@ -442,104 +617,146 @@ def analyze_local_cone(
     }
 
 
-def render_unroll_slice_md(analysis: dict, sources: dict[str, bytes], *, max_sections: int = 8) -> str:
-    """Render an Agent-ready local Unroll -> Simplify -> Re-roll workspace briefing."""
+def _short_name(full_name: str) -> str:
+    return full_name.rsplit(".", 1)[-1]
+
+
+def render_unroll_slice_md(
+    analysis: dict,
+    sources: dict[str, bytes],
+    *,
+    max_sections: int = 10,
+    include_snippets: bool = False,
+) -> str:
+    """Render a compact 1-page executive Unroll & Boundary-Dissolution map (no raw code bloat)."""
     s = analysis["summary"]
     out: list[str] = [
-        "# Local Proof Compression Briefing (Unroll → Simplify / Re-prove → Re-encapsulate)",
+        "# Local Proof Compression Map (Unroll → Cancel Boundaries → Re-encapsulate)",
         "",
-        "## 1. Frozen Root Contract (DO NOT ALTER SIGNATURES OR AXIOMS)",
+        "## 1. Frozen Root Contract (DO NOT ALTER SIGNATURES, PINNED DEFS, OR AXIOMS)",
         "",
     ]
     for t in analysis["root_targets"]:
-        out.append(f"- **Target** `{t['name']}` (`{t['module']}`, sig={t['signature_expr_nodes']}, proof={t['proof_expr_nodes']} DAG nodes)")
+        out.append(
+            f"- **Target** `{t['name']}` (`{t['module']}`, sig={t['signature_expr_nodes']}, proof={t['proof_expr_nodes']} DAG)"
+        )
         if t.get("type_pretty"):
-            out.append(f"  - Type: `{t['type_pretty']}`")
+            pretty = t["type_pretty"].replace("\n", " ")
+            if len(pretty) > 260:
+                pretty = pretty[:257] + "..."
+            out.append(f"  - Type: `{pretty}`")
     if analysis["statement_pinned"]:
-        out.append("")
-        out.append("Statement-pinned declarations (referenced by root target types; keep interfaces intact):")
-        for p in analysis["statement_pinned"]:
-            out.append(f"- `{p['display_name']}` ({p['kind']}, `{p['module']}` L{p.get('start_line')}-{p.get('end_line')})")
+        pinned_str = ", ".join(
+            f"`{_short_name(p['display_name'])}` (L{p.get('start_line')}-{p.get('end_line')})"
+            for p in analysis["statement_pinned"]
+        )
+        out.append(f"- **Statement-pinned ({len(analysis['statement_pinned'])}):** {pinned_str}")
 
     out.extend(
         [
             "",
-            "## 2. Local Cone Overview",
+            "## 2. Cone Summary",
             "",
-            f"- Total user declarations: **{s['user_declarations']}**",
-            f"- By role: `{s['counts_by_role']}` (lines: `{s['lines_by_role']}`)",
-            f"- Actionable hotspots: **{s['dead_count']}** dead branches, **{s['weaken_interface_count']}** over-strong interfaces, **{s['unroll_inline_count']}** unroll/inline candidates, **{s['bypass_bottleneck_count']}** heavy side-branch bottlenecks, **{s['intra_module_reroll_count']}** intra-module repeated `have` clusters",
-            "",
-            "| Declaration | Kind | Role | Lines | In-Deg | Expr DAG | Shape / Uses |",
-            "| :--- | :--- | :--- | :---: | :---: | :---: | :--- |",
+            f"- User declarations: **{s['user_declarations']}** | Roles: `{s['counts_by_role']}` | Lines: `{s['lines_by_role']}` | DAG: `{s['expr_nodes_by_role']}`",
+            (
+                f"- Actionable targets: **{s.get('dissolvable_cluster_count', 0)}** dissolvable abstraction clusters, "
+                f"**{s['dead_count']}** dead branches, **{s['weaken_interface_count']}** over-strong interfaces, "
+                f"**{s['unroll_inline_count']}** single-caller/thin unroll sites, **{s['intra_module_reroll_count']}** repeated `have` clusters"
+            ),
         ]
     )
-    for row in analysis["declarations"]:
-        span = f"L{row['start_line']}-{row['end_line']} ({row['lines']})" if row.get("start_line") else "-"
-        uses = f"{row['return_shape']} {row['used_projections']}" if row["return_shape"] != "other" else ""
-        if row.get("unused_structure_fields"):
-            uses = (uses + " " if uses else "") + f"unused_fields={row['unused_structure_fields']}"
-        out.append(
-            f"| `{row['display_name']}` | {row['kind']} | `{row['role']}` | {span} | {row['in_degree']} | {row['expr_nodes']} | {uses} |"
+
+    clusters = analysis.get("dissolvable_abstraction_clusters") or []
+    if clusters:
+        out.extend(
+            [
+                "",
+                "## 3. TOP PRIORITY: Dissolvable Abstraction Clusters (Unroll & Cancel Boundaries)",
+                "",
+                "None of these internal definitions or lemmas appear in the root target signature. "
+                "Do NOT preserve their old interfaces—dissolve each cluster across its boundary and "
+                "prove only its narrow exit obligation directly from `statement_pinned` primitives.",
+                "",
+                "| ID | Kind | Size (Decls / Lines / DAG) | Internal Defs (Dissolvable!) | Exit Interface → External Callers |",
+                "| :---: | :--- | :---: | :--- | :--- |",
+            ]
         )
+        for cl in clusters[:max_sections]:
+            defs_s = ", ".join(f"`{_short_name(x)}`" for x in cl["internal_defs"]) or "*(proof-only)*"
+            exits_s = ", ".join(f"`{_short_name(x)}`" for x in cl["exit_display_names"])
+            ext_s = ", ".join(f"`{_short_name(x)}`" for x in cl["external_callers"])
+            out.append(
+                f"| **{cl['id']}** | `{cl['kind']}` | {cl['member_count']} / {cl['total_lines']}L / {cl['total_expr_nodes']}D "
+                f"| {defs_s} | {exits_s} → {ext_s} |"
+            )
+        out.append("")
+        for cl in clusters[:max_sections]:
+            members_s = ", ".join(
+                f"`{_short_name(m['display_name'])}` (L{m.get('start_line')}-{m.get('end_line')}, {m['expr_nodes']}D)"
+                for m in cl["member_ranges"]
+            )
+            out.append(f"- **{cl['id']}** ({cl['total_lines']}L / {cl['total_expr_nodes']}D, leverage {cl['leverage_ratio']}×): {cl['dissolution_hint']}")
+            out.append(f"  - Members: {members_s}")
+            out.append(f"  - Materialize clean dissolution workbench: `compress_pipeline.py unroll --analyze-dir <analyze-dir> --mode cluster --cluster {cl['id']} --workdir <out-dir>`")
 
     if analysis["dead_branch_candidates"]:
-        out.extend(["", "## 3. Dead Branches (Safe Immediate Deletion)", ""])
-        for d in analysis["dead_branch_candidates"][:max_sections]:
-            out.append(f"- `{d['display_name']}` ({d['kind']}, `{d['module']}` L{d.get('start_line')}-{d.get('end_line')}, {d['lines']} lines, {d['expr_nodes']} DAG nodes)")
+        dead_list = ", ".join(
+            f"`{_short_name(d['display_name'])}` (L{d.get('start_line')}-{d.get('end_line')}, {d['expr_nodes']}D)"
+            for d in analysis["dead_branch_candidates"][:max_sections]
+        )
+        out.extend(["", f"## 4. Dead Branches ({len(analysis['dead_branch_candidates'])}, Delete Immediately)", "", f"- {dead_list}"])
 
     if analysis["weaken_interface_candidates"]:
-        out.extend(["", "## 4. Over-Strong Intermediate Interfaces (Weaken $I \\to H$)", ""])
+        out.extend(["", "## 5. Over-Strong Intermediate Interfaces (Weaken $I \\to H$)", ""])
         for w in analysis["weaken_interface_candidates"][:max_sections]:
-            out.append(f"### `{w['display_name']}` — `{w['weaken_kind']}` (`{w['module']}` L{w.get('start_line')}-{w.get('end_line')})")
-            out.append(f"> {w['suggestion']}")
-            code = _snippet(sources, w["module"], w.get("start_line"), w.get("end_line"), max_lines=30)
-            if code:
-                out.extend(["", "```lean", code, "```", ""])
+            out.append(
+                f"- `{_short_name(w['display_name'])}` (L{w.get('start_line')}-{w.get('end_line')}, {w['expr_nodes']}D) "
+                f"— `{w['weaken_kind']}`: {w['suggestion']}"
+            )
+            if include_snippets:
+                code = _snippet(sources, w["module"], w.get("start_line"), w.get("end_line"), max_lines=20)
+                if code:
+                    out.extend(["```lean", code, "```"])
 
     if analysis["unroll_inline_candidates"]:
-        out.extend(["", "## 5. Unroll / Inline Hotspots (Single-Caller or Thin Wrappers)", ""])
+        out.extend(
+            [
+                "",
+                "## 6. Single-Caller & Thin Unroll Sites",
+                "",
+                "| Callee | Kind | Lines / DAG | Reason | Caller(s) |",
+                "| :--- | :--- | :---: | :--- | :--- |",
+            ]
+        )
         for u in analysis["unroll_inline_candidates"][:max_sections]:
-            caller_desc = ", ".join(f"`{c['display_name']}` (L{c.get('start_line')}-{c.get('end_line')})" for c in u["callers"])
-            out.append(f"### `{u['display_name']}` ({u['reason']}, {u['lines']} lines, {u['expr_nodes']} DAG) → called by {caller_desc}")
-            callee_code = _snippet(sources, u["module"], u.get("start_line"), u.get("end_line"), max_lines=24)
-            if callee_code:
-                out.extend(["", "**Callee:**", "```lean", callee_code, "```"])
-            if len(u["callers"]) == 1:
-                c0 = u["callers"][0]
-                caller_code = _snippet(sources, c0["module"], c0.get("start_line"), c0.get("end_line"), max_lines=28)
-                if caller_code:
-                    out.extend(["", f"**Sole Caller (`{c0['display_name']}`):**", "```lean", caller_code, "```"])
-            out.append("")
-
-    if analysis["bypass_bottleneck_candidates"]:
-        out.extend(["", "## 6. Heavy Exclusive-Cone Bottlenecks (Bypass / Re-prove via Mathlib)", ""])
-        for b in analysis["bypass_bottleneck_candidates"][:max_sections]:
+            caller_desc = ", ".join(
+                f"`{_short_name(c['display_name'])}` (L{c.get('start_line')}-{c.get('end_line')})" for c in u["callers"]
+            )
             out.append(
-                f"- `{b['display_name']}` (`{b['module']}` L{b.get('start_line')}-{b.get('end_line')}): "
-                f"exclusive cone = **{b['exclusive_count']} decls / {b['exclusive_lines']} lines / {b['exclusive_expr_nodes']} DAG nodes** "
-                f"(sig={b['signature_expr_nodes']}, leverage={b['narrow_interface_ratio']}×) — `{b['exclusive_declarations']}`"
+                f"| `{_short_name(u['display_name'])}` (L{u.get('start_line')}-{u.get('end_line')}) "
+                f"| {u['kind']} | {u['lines']}L / {u['expr_nodes']}D | `{u['reason']}` | {caller_desc} |"
             )
 
     if analysis["shared_core_keepers"] or analysis["intra_module_reroll_candidates"]:
-        out.extend(["", "## 7. Genuine Shared Cores & Intra-Module Re-encapsulation", ""])
+        out.extend(["", "## 7. Small Cross-Cluster Utilities & Local Re-encapsulation", ""])
         for k in analysis["shared_core_keepers"][:max_sections]:
-            out.append(f"- **Keep/Clean shared core** `{k['display_name']}` (in-degree={k['in_degree']}, callers={k['callers']})")
+            callers_s = ", ".join(f"`{_short_name(c)}`" for c in k["callers"])
+            out.append(
+                f"- Small helper `{_short_name(k['display_name'])}` ({k['lines']}L / {k['expr_nodes']}D, in-deg={k['in_degree']}: {callers_s}) — keep only if still reused after cluster dissolution."
+            )
         for r in analysis["intra_module_reroll_candidates"][:max_sections]:
             out.append(
-                f"- **Repeated local `have`** in `{r['module']}` ({r['occurrences']}× across {r['distinct_theorems']}, "
-                f"~{r['total_utf8_bytes']} B): `{r['sample_type']}`"
+                f"- Repeated local `have` in `{r['module']}` ({r['occurrences']}× across {r['distinct_theorems']}, ~{r['total_utf8_bytes']} B): `{r['sample_type']}`"
             )
 
     out.extend(
         [
             "",
-            "## 8. Refactoring Protocol",
+            "## 8. Two-Phase Execution Protocol (No Context Bloat, Real Boundary Cancellation)",
             "",
-            "1. Copy the source module(s) to a scratch directory (never overwrite originals blindly).",
-            "2. **Unroll & Simplify**: delete dead branches, weaken over-strong intermediates, inline single-caller wrappers, and bypass heavy bottlenecks with Mathlib or shorter direct proofs.",
-            "3. **Re-encapsulate**: keep or factor only genuinely shared helpers (`readable` edition: clear named helpers & comments; `compact` edition: minimal boilerplate + optional mechanical post-pass).",
-            "4. **Verify**: run `compress_pipeline.py verify --challenge challenge.json --source-dir <edited> --workdir <verify-dir>` to confirm kernel equivalence and generate `refactor-ledger.json`.",
+            "1. **Mechanical Pre-Unroll**: Run `compress_pipeline.py unroll --analyze-dir <analyze-dir> --mode inline --workdir <unroll-dir>` to prune dead code and mechanically inline eligible single-caller helpers automatically.",
+            "2. **Dissolve Top Clusters First (`C1`, `C2`, ...)**: For each large cluster in §3, generate its cluster workbench (`--mode cluster --cluster Ck`) and ask: *can its internal `def`s / round-trip lemmas be deleted completely and replaced by a direct proof or simpler witness for the exit edge?* Do NOT merely polish inside existing lemma boxes.",
+            "3. **Fast Edit Loop + Stop-Loss**: Iterate with `compress_pipeline.py check` (~1–10s), run `compress_pipeline.py verify --overwrite` at cluster milestones and final handoff, preserve docstrings on retained public declarations, drop redundant imports, and stop once an extra pass yields `< 2%` improvement on both `source_tokens` and `expr_nodes`.",
             "",
         ]
     )

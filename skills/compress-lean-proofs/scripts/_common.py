@@ -18,7 +18,7 @@ import subprocess
 import zlib
 
 SKILL_NAME = "compress-lean-proofs"
-SKILL_VERSION = "0.3.0"
+SKILL_VERSION = "0.4.0"
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 LEAN_DIR = SKILL_ROOT / "lean"
 VERIFY_EQUIV = LEAN_DIR / "VerifyEquiv.lean"
@@ -141,6 +141,57 @@ def _toolchain_to_elan_dir(toolchain_spec: str) -> str:
 _LAKE_ENV_CACHE: dict[tuple[str, str], list[str]] = {}
 _LAKE_SRCDIR_TOML_RE = re.compile(r'^\s*srcDir\s*=\s*"([^"]+)"', re.MULTILINE)
 _LAKE_SRCDIR_LEAN_RE = re.compile(r'srcDir\s*:=\s*"([^"]+)"')
+_SAFE_LEAN_OPT_KEYS = {
+    "autoImplicit",
+    "relaxedAutoImplicit",
+    "warn.sorry",
+    "warningAsError",
+    "weak.linter.flexible",
+    "weak.linter.mathlibStandardSet",
+    "weak.linter.sorryStatement",
+    "weak.linter.structurePropField",
+    "weak.linter.unusedVariables",
+    "weak.linter.unusedTactic",
+    "weak.linter.style.longLine",
+}
+STRICT_MATHLIB_LEAN_OPTS = [
+    "-DautoImplicit=false",
+    "-DrelaxedAutoImplicit=false",
+    "-Dwarn.sorry=true",
+    "-DwarningAsError=true",
+    "-Dweak.linter.flexible=true",
+    "-Dweak.linter.mathlibStandardSet=true",
+    "-Dweak.linter.sorryStatement=true",
+    "-Dweak.linter.structurePropField=true",
+]
+
+
+def detect_lake_lean_options(project_root: Path | None) -> list[str]:
+    """Read safe linter/hygiene `-D...` flags from `[leanOptions]` in `lakefile.toml` if present."""
+    if project_root is None:
+        return []
+    lake_root = find_lake_root(project_root)
+    if lake_root is None:
+        return []
+    toml_file = lake_root / "lakefile.toml"
+    if not toml_file.is_file():
+        return []
+    text = toml_file.read_text(encoding="utf-8", errors="ignore")
+    in_opts = False
+    flags: list[str] = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("["):
+            in_opts = line == "[leanOptions]"
+            continue
+        if not in_opts or "=" not in line:
+            continue
+        key, val = (part.strip() for part in line.split("=", 1))
+        if key in _SAFE_LEAN_OPT_KEYS and val in {"true", "false"}:
+            flags.append(f"-D{key}={val}")
+    return flags
 
 
 def find_lake_root(start: Path | None) -> Path | None:

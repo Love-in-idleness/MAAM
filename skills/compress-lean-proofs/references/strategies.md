@@ -3,37 +3,40 @@
 Ordered by actual structural leverage (following `grh-lean` / `PROOF_PRECOMPRESSION.md`
 Prop. 1 and empirical testing on Mathlib / `formal-papers`).
 
-## 1. Highest Leverage: Structural Local Cone Refactoring (Agent-Led)
+## 1. Highest Leverage: Dissolve Abstraction Layers & Cancel Boundaries
 
 Always run `compress_pipeline.py analyze` first with **only the final goal(s) $G$**
-as `--target`, then work through `slice.md` in this order:
+as `--target`, then run `compress_pipeline.py unroll` before hand-editing:
 
-1. **Delete dead branches (`dead_branch_candidates`):** Remove any internal
-   declaration unreachable from $G$.
-2. **Weaken over-strong intermediate interfaces (`weaken_interface_candidates`):**
+1. **Mechanical Pre-Unroll (`unroll --mode inline`):** Automatically delete dead
+   branches, prune redundant `import` lines, and mechanically inline eligible
+   single-caller helper lemmas into their sole caller's `by` block.
+2. **Dissolve Collapsible Abstraction Clusters (`dissolvable_abstraction_clusters`, `C1`, `C2`, ...):**
+   - Never treat a non-pinned `open_intermediate` definition (like a concrete
+     `Finset.argmax` selector, custom modular wrapper, or auxiliary `structure`)
+     as sacred just because its internal helper shell gives it high `in_degree`.
+   - Materialize `unroll --mode cluster --cluster C1` to see the cluster's exact
+     exit obligations and external call sites with old internal boxes excised.
+   - **Cancel round-trip boundaries:** If a cluster builds an intermediate object
+     or product only to immediately bound/project it back (e.g., 1D exact
+     cardinality product + Bernoulli's inequality back to a linear sum bound),
+     delete the intermediate layer and prove the exit directly (e.g., union bound).
+   - **Replace heavy concrete `def`s with existential witnesses/predicates:** If
+     $G$'s statement never mentions an intermediate `def`, dissolve the `def` and
+     prove the existential property directly.
+3. **Weaken over-strong intermediate interfaces (`weaken_interface_candidates`):**
    - If an `open_intermediate` lemma proves $P \land Q$ and `used_projections`
      is `["left"]`, weaken its statement to $P$ and delete the unused proof of $Q$.
    - If an `open_intermediate` lemma proves $P \leftrightarrow Q$ and only
      `["mp"]` (or `["mpr"]`) is used, weaken it to a one-way implication.
    - If an `open_intermediate` `structure` has `unused_structure_fields`, remove
      those fields or dissolve the structure into direct hypotheses/values.
-3. **Unroll & Inline (`unroll_inline_candidates`):**
-   - Inline single-caller (`in_degree == 1`) intermediate lemmas and thin `def`
-     wrappers into their sole caller.
-   - Once unrolled into one view, collapse redundant intermediate rewrites,
-     type coercions, `have` chains, and duplicate case splits.
-4. **Bypass heavy exclusive-cone bottlenecks (`bypass_bottleneck_candidates`):**
-   - Inspect nodes with large `exclusive_expr_nodes` / `exclusive_lines` and
-     high `narrow_interface_ratio`.
-   - Ask two mathematical questions before touching tactics:
-     1. Does Mathlib already prove this statement (or a slightly stronger one)?
-     2. Can the caller bypass this intermediate concept directly with a simpler
-        local argument?
-5. **Re-encapsulate genuine shared math (`shared_core_keepers` & `intra_module_reroll_candidates`):**
-   - After simplifying, extract clean local `private lemma`s only where multiple
-     call sites genuinely share a non-trivial proof obligation (`in_degree >= 2`).
-   - Do **not** keep single-use wrappers unless needed for `readable` edition
-     clarity.
+4. **Re-encapsulate genuine shared math (`shared_core_keepers` & `intra_module_reroll_candidates`):**
+   - Only *after* dissolving redundant clusters and cancelling boundaries, extract
+     clean local `private lemma`s where multiple call sites genuinely share a
+     non-trivial proof obligation (`in_degree >= 2`).
+   - Pass `--strict-mathlib-linters` (or keep `lakefile.toml` in `--project-dir`)
+     to catch `unusedDecidableInType` and `flexible` linter violations early.
 
 ## 2. Medium Leverage: Mechanical Pre/Post-Pass (`compress_pipeline.py run`)
 

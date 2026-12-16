@@ -8,14 +8,14 @@
 
 ## 双管道架构
 
-1. **管道一：局部语义证明压缩与重构管线（`skills/compress-lean-proofs/`，v0.3.0）**
+1. **管道一：局部语义证明压缩与重构管线（`skills/compress-lean-proofs/`，v0.4.0）**
    - 接收已有已核验的 Lean 4 证明（通用 `.lean` 文件、外部 Lake 仓库、MAAM 套件归档，或隔离的成组 Worker 请求）。
-   - 采用受大规模形式化证明压缩（`grh-lean`）启发的**局部 `Unroll → Simplify / Weaken / Bypass → Re-encapsulate` 工作流**：仅冻结最终目标定理（`root_target`）、目标签名可达声明（`statement_pinned`）与公理基线，放开局部依赖锥内所有中间引理、定义与结构体（`open_intermediate`），支持展开、接口弱化、瓶颈绕过与干净再封装。
-   - 以独立内核核验器 `lean/VerifyEquiv.lean` 执行 Challenge-Solution 等价门禁（固定归一化定理签名、宇宙层级参数、三类分层公理、四类角色切分以及内核级 `And`/`Iff`/`structure` 投影使用分析），不再使用阻碍迭代的 Python 源码自校验锁。
-   - 自动探测 Lake 工程环境（识别 `lakefile.toml`/`lakefile.lean`、自定义 `srcDir`、`lake-manifest.json` 路径依赖、`lean-toolchain` 及缓存式 `lake env printenv LEAN_PATH`，可用 `--no-lake-env` 关闭），并支持 `--auto-targets` 自动锁定被审计模块的全部公开具名定理。
+   - 采用受大规模形式化证明压缩（`grh-lean`）启发的**局部 `Unroll → 边界抵消 / 弱化 / 旁路 → Re-encapsulate` 工作流**：仅冻结最终目标定理（`root_target`）、目标签名可达声明（`statement_pinned`）与公理基线，通过内核依赖图自动识别**可溶解抽象簇**（`def_layer` 非签名定义层 + `proof_bottleneck_cluster` 独占证明瓶颈），并提供机械 `unroll` 工具实际执行辅助引理内联与旧抽象层物理切除。
+   - 以模块作用域单遍遍历版 `lean/VerifyEquiv.lean` 执行 Challenge-Solution 等价门禁（固定归一化定理签名、宇宙层级参数、三类分层公理、四类角色切分以及内核级 `And`/`Iff`/`structure` 投影使用分析），不再使用阻碍迭代的 Python 源码自校验锁。
+   - 自动探测 Lake 工程环境（识别 `lakefile.toml`/`lakefile.lean`、自动继承 `[leanOptions]` 严格 linter、自定义 `srcDir`、`lake-manifest.json` 路径依赖、`lean-toolchain` 及缓存式 `lake env printenv LEAN_PATH`，可用 `--no-lake-env` 关闭），支持 `--auto-targets` 与 `--strict-mathlib-linters`。
    - 按四阶段局部闭环推进：
-     - **阶段 0（`analyze`）— 冻结契约与绘制局部依赖锥**：运行 `VerifyEquiv.lean` 与 `cone_analysis.py` 冻结 `challenge.json`，输出四类角色归属（`root_target` / `statement_pinned` / `open_intermediate` / `dead`）、单调用者展开候选、过强 `And`/`Iff`/`structure` 接口弱化候选、独占子树瓶颈热点、模块内重复 `have` 簇，以及可直接交由 Agent 阅读的 `slice.md`。
-     - **阶段 1（`run` Tier 1）— 零 LLM 确定性符号清理**：基于内核真实可达图的死声明裁剪（Tree-Shaking）、冗余 `import` 收敛、Lean 原生 `unusedVariables`/`unusedTactic` 诊断提取、死 `have` 删除、`compact_local` 与安全局部策略模式（`simpa`、单行 `by exact` 脱壳、连续 `intro` 合并）。
+     - **阶段 0（`analyze`）— 冻结契约与识别可溶解抽象簇**：运行 `VerifyEquiv.lean` 与 `cone_analysis.py` 冻结 `challenge.json`，输出四类角色归属（`root_target` / `statement_pinned` / `open_intermediate` / `dead`）、按 DAG 排序的可溶解抽象簇（`C1`, `C2`, ...）、过强 `And`/`Iff`/`structure` 接口弱化候选，以及无代码膨胀的 1 页紧凑地图 `slice.md`。
+     - **阶段 1（`unroll`）— 机械预展开与抽象簇拆盒工作台**：`--mode inline` 自动删死声明、剪冗余导入并将符合条件的单调用辅助引理机械内联进调用方 `by` 块（逐项经 Lean 编译门禁）；`--mode cluster --cluster C1` 生成聚焦的边界溶解简报（含外部调用点）及已物理切除旧内部声明的草稿文件，迫使重构跨边界抵消中间编码。
      - **阶段 2（`check` + `run` Tier 2 + Agent 语义重构）— 展开、弱化、绕过与再封装**：结合 `cone-analysis.json` 与 `slice.md`，迭代草稿期先用 `compress_pipeline.py check` 做 ~1–2 秒极速类型检查（返回编译诊断与去注释代码量/文档数），展开脆弱局部辅助引理、弱化冗余中间接口、用标准库或 Mathlib 结论绕过手写长证明，并对确实被多处复用（`in_degree >= 2`）的共享推理通过模块内或跨模块抽取（`lean/RefactorSites.lean`）重新封装；同时遵循边际收益 `< 2%`（最多 2 轮精修）的止损预算，并在 `--edition readable` 下保留既有公开文档注释（`/-- ... -/`）。支持 `--edition readable`（默认，不启用不透明 `by grind` 压缩）、`--edition compact`（在 Lean >= 4.22 上启用 `by grind` 与假设引导 `by grind [h...]`）与 `--edition fast`。
      - **阶段 3（`verify` + `export-study`）— 内核门禁、重构账本与只读交接**：在里程碑与终验时对照 `challenge.json` 运行模块作用域加速版 `VerifyEquiv.lean`（默认跳过 `RefactorSites.lean`，支持 `--overwrite`），自动生成内核驱动的 `refactor-ledger.json`（死声明删除、中间引理绕过/弱化、新增共享辅助及其调用者列表、丢弃导入、`docstrings_dropped`、去注释 `code_only_*` 指标以及词元/字节/`zlib-9`/`bzip2-9`/DAG 差值），并单向输出只读 `compression-receipt.json` 与 `study.json`。
 2. **管道二：指标评价与整包核算管线（`python -m maam`）**

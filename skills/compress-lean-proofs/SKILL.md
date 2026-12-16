@@ -82,40 +82,60 @@ compiles in isolation, and writes four key files into `--workdir`:
 - `challenge.json` — frozen root contract ($G$'s kernel `type_key`, `level_params`, axioms).
 - `baseline-audit.json` & `baseline/` — exact pre-refactoring kernel inventory and source snapshot.
 - `cone-analysis.json` — machine-readable hotspots:
+  - `dissolvable_abstraction_clusters` (`C1`, `C2`, ...): **top-priority** collapsible layers—either non-pinned intermediate `def`/`structure` layers (`def_layer`) or exclusive dominated proof subtrees (`proof_bottleneck_cluster`), with their exact narrow exit interface into external callers;
   - `dead_branch_candidates`: unreachable declarations;
   - `weaken_interface_candidates`: `And` lemmas where only `.1` or `.2` is projected, `Iff` lemmas where only `.mp` or `.mpr` is used, and `structure`s with unused fields;
   - `unroll_inline_candidates`: single-caller (`in_degree == 1`) or thin-wrapper `open_intermediate` lemmas and `def`s;
-  - `bypass_bottleneck_candidates`: narrow-signature `open_intermediate` nodes carrying large exclusive subtrees (prime targets for Mathlib substitution or shorter direct proofs);
-  - `shared_core_keepers` & `intra_module_reroll_candidates`: genuinely reused multi-caller cores and repeated local `have` clusters.
-- `slice.md` — compact Agent briefing showing the frozen contract, role table, and side-by-side callee/caller source snippets for each hotspot.
+  - `shared_core_keepers` & `intra_module_reroll_candidates`: small cross-cluster utility lemmas (never dissolvable `def` layers) and repeated local `have` clusters.
+- `slice.md` — **compact 1-page executive map** (no duplicated code bloat) showing the frozen contract, dissolvable clusters `C1..Ck`, dead branches, over-strong interfaces, and single-caller unroll sites with exact line ranges.
 
-### Stage 1: Agent-Led Local Unroll → Simplify / Weaken / Bypass → Re-encapsulate
+### Stage 1: Mechanical Unroll & Boundary-Dissolution (`unroll` + Agent)
 
-Copy `workdir/baseline/` to a scratch directory (never overwrite originals
-blindly), read `workdir/slice.md` and [strategies.md](references/strategies.md),
-and refactor semantically across local declaration boundaries:
+Do **not** skip straight to local polishing inside existing lemma boxes! Physically
+open and dissolve intermediate boundaries first:
 
-1. **Prune Dead Branches:** Delete every `dead` declaration outside $G$'s cone.
-2. **Unroll & Inline (`unroll_inline_candidates`):** Inline single-caller
-   intermediate lemmas and thin `def` wrappers into their sole caller so you can
-   see the full derivation at once and eliminate redundant conversions/packaging.
+1. **Mechanical Pre-Unroll (`unroll --mode inline`):** Automatically delete all
+   `dead` declarations, drop redundant `import` lines, and mechanically inline
+   eligible single-caller helper lemmas into their sole caller's `by` block
+   (each step Lean-typechecked; incompatible steps roll back cleanly):
+   ```bash
+   python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py unroll \
+     --analyze-dir /tmp/compress-analyze \
+     --project-dir /path/to/project \
+     --mode inline \
+     --workdir /tmp/compress-unroll
+   ```
+2. **Dissolve Top Abstraction Clusters (`unroll --mode cluster`):** For each
+   large cluster `C1`, `C2`, ... in `slice.md` §3, materialize its clean
+   boundary-dissolution workbench (which lists exact external call sites and
+   **physically excises** old internal `def`s/lemmas in a scratch sketch):
+   ```bash
+   python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py unroll \
+     --analyze-dir /tmp/compress-analyze \
+     --mode cluster \
+     --cluster C1 \
+     --workdir /tmp/compress-cluster-c1
+   ```
+   Read `cluster-C1-brief.md` and ask three boundary-cancellation questions
+   before writing code:
+   - **Dissolve non-pinned `def`s:** If an internal `def` (e.g., an explicit
+     `Finset.argmax` selector, custom modular wrapper, or auxiliary `structure`)
+     never appears in `statement_pinned`, delete it and replace it with a direct
+     existential witness, simpler predicate, or Mathlib construct.
+   - **Cancel round-trip encodings:** If internal lemmas compute an intermediate
+     structure/product only to immediately weaken/bound it back (e.g., 1D exact
+     product + Bernoulli's inequality back to a linear bound), dissolve the
+     intermediate lemmas and prove the exit directly (e.g., direct union bound).
+   - **Specialize exit obligations:** Weaken the cluster's exit lemma(s) to only
+     the exact constants/hypotheses passed at the external call sites.
 3. **Weaken Over-Strong Interfaces (`weaken_interface_candidates`):**
-   - If an `open_intermediate` theorem proves $P \land Q$ and the cone only uses
-     `.1`, weaken it directly to $P$ (or inline $P$).
-   - If an `open_intermediate` theorem proves $P \leftrightarrow Q$ and the cone
-     only uses `.mp`, weaken it to $P \to Q$.
-   - If an `open_intermediate` `structure` has unused fields, drop those fields
-     or eliminate the intermediate `structure` completely.
-4. **Bypass Heavy Bottlenecks (`bypass_bottleneck_candidates`):** Look at nodes
-   with high `exclusive_expr_nodes` / `exclusive_lines` behind a narrow
-   signature—check whether Mathlib already provides the statement directly, or
-   whether a shorter direct mathematical argument bypasses the entire exclusive
-   subtree.
-5. **Re-encapsulate Genuine Shared Math:** After unrolling and simplifying,
-   factor out only helpers that are genuinely reused (`in_degree >= 2`) or keep
-   the `readable` edition clean and modular. Keep lines `<= 100` characters for
-   Mathlib / `formal-papers` style compliance, and keep existing public
-   docstrings intact (`docstrings_dropped == 0` on retained public declarations).
+   - $P \land Q \to P$ when only `.1` is projected; $P \leftrightarrow Q \to (P \to Q)$
+     when only `.mp` is used; prune unused fields from non-pinned `structure`s.
+4. **Re-encapsulate Genuine Shared Math:** Only *after* dissolving redundant
+   layers and cancelling boundaries, factor out clean `private lemma`s where
+   multiple call sites genuinely share non-trivial proof steps (`in_degree >= 2`).
+   Keep lines `<= 100` characters and preserve existing public declaration
+   docstrings (`docstrings_dropped == 0` on retained public declarations).
 
 #### Fast/Slow Edit Loop & Stop-Loss Budget (CRITICAL FOR EFFICIENCY)
 

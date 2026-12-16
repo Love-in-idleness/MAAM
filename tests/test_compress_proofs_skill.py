@@ -21,6 +21,7 @@ import extract_shared
 import local_rewrites
 import pack_group_response
 import tree_shake
+import unroll_workbench
 import verify_portfolio
 from maam.precompression import compare_study
 
@@ -638,6 +639,90 @@ class SharedExtractionAndHandoffTests(unittest.TestCase):
             )
             self.assertEqual(bad_res["status"], "failed")
             self.assertIn("error", bad_res)
+
+    def test_dissolvable_clusters_mechanical_unroll_and_lake_options(self):
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "proj"
+            proj.mkdir()
+            (proj / "lakefile.toml").write_text(
+                'name = "Demo"\n[leanOptions]\nautoImplicit = false\nweak.linter.mathlibStandardSet = true\n',
+                encoding="utf-8",
+            )
+            opts = _common.detect_lake_lean_options(proj)
+            self.assertIn("-DautoImplicit=false", opts)
+            self.assertIn("-Dweak.linter.mathlibStandardSet=true", opts)
+
+            # Build a real Lean module with:
+            # 1) dead declaration (`dead_unused`)
+            # 2) dissolvable internal def layer (`myBox`, `myBox_val`, `myBox_pos`)
+            # 3) single-caller proof lemma (`step_inc`) eligible for mechanical inlining
+            mod_src = (
+                "def dead_unused (n : Nat) : Nat := n + 99\n\n"
+                "def myBox (n : Nat) : Nat := n + 1\n\n"
+                "theorem myBox_val (n : Nat) : myBox n = n + 1 := rfl\n\n"
+                "theorem myBox_pos (n : Nat) : 0 < myBox n := by\n"
+                "  rw [myBox_val]\n"
+                "  exact Nat.succ_pos n\n\n"
+                "theorem step_inc (n : Nat) : n + 1 = Nat.succ n := by\n"
+                "  rfl\n\n"
+                "theorem final_goal (n : Nat) : 0 < Nat.succ n := by\n"
+                "  have h1 : 0 < myBox n := myBox_pos n\n"
+                "  rw [myBox_val, step_inc] at h1\n"
+                "  exact h1\n"
+            )
+            (proj / "ClusterDemo.lean").write_text(mod_src, encoding="utf-8")
+            # Remove lakefile.toml before standalone analyze so lake env isn't needed.
+            (proj / "lakefile.toml").unlink()
+
+            an_dir = Path(td) / "analyze"
+            report = compress_pipeline.analyze_local_portfolio(
+                {"ClusterDemo": mod_src.encode("utf-8")},
+                audited_modules=["ClusterDemo"],
+                targets=[{"name": "final_goal"}],
+                workdir=an_dir,
+                project_root=proj,
+                use_lake_env=False,
+            )
+            self.assertEqual(report["status"], "analyzed")
+            cone = _common.read_json(an_dir / "cone-analysis.json")
+            clusters = cone["dissolvable_abstraction_clusters"]
+            self.assertTrue(clusters)
+            c1 = clusters[0]
+            self.assertEqual(c1["id"], "C1")
+            self.assertEqual(c1["kind"], "def_layer")
+            self.assertIn("myBox", c1["internal_defs"])
+            self.assertIn("myBox_val", c1["member_display_names"])
+            self.assertIn("myBox_pos", c1["member_display_names"])
+            # Crucially, `myBox` must NEVER be misclassified into shared_core_keepers!
+            keeper_names = [k["display_name"] for k in cone["shared_core_keepers"]]
+            self.assertNotIn("myBox", keeper_names)
+
+            # Mechanical pre-unroll: prunes `dead_unused` AND inlines `step_inc` into `final_goal`!
+            unroll_dir = Path(td) / "unroll_inline"
+            urep = unroll_workbench.mechanical_pre_unroll(
+                an_dir,
+                unroll_dir,
+                project_root=proj,
+                use_lake_env=False,
+                prune_imports=False,
+            )
+            self.assertEqual(urep["status"], "unrolled")
+            self.assertIn("dead_unused", urep["deleted_dead_by_module"].get("ClusterDemo", []))
+            inlined_names = [x["name"] for x in urep["inlined_declarations"]]
+            self.assertIn("step_inc", inlined_names)
+            unrolled_src = (unroll_dir / "unrolled" / "ClusterDemo.lean").read_text(encoding="utf-8")
+            self.assertNotIn("dead_unused", unrolled_src)
+            self.assertIn("have step_inc", unrolled_src)
+
+            # Cluster workbench: generates concise brief + physically excised sketch!
+            cl_dir = Path(td) / "cluster_c1"
+            crep = unroll_workbench.materialize_cluster_workbench(an_dir, cl_dir, cluster_id="C1")
+            brief_txt = Path(crep["brief_md"]).read_text(encoding="utf-8")
+            self.assertIn("Cluster `C1`", brief_txt)
+            self.assertIn("final_goal", brief_txt)
+            sketch_txt = Path(crep["sketch_files"]["ClusterDemo"]).read_text(encoding="utf-8")
+            self.assertIn("EXCISED from C1", sketch_txt)
+            self.assertNotIn("dead_unused", sketch_txt)
 
 
 if __name__ == "__main__":

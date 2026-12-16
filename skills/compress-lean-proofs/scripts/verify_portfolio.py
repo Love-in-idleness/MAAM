@@ -17,8 +17,10 @@ import time
 from _common import (
     CORE_AXIOMS,
     REFACTOR_SITES,
+    STRICT_MATHLIB_LEAN_OPTS,
     VERIFY_EQUIV,
     CompressionError,
+    detect_lake_lean_options,
     detect_lake_search_paths,
     format_imports,
     measure_payload,
@@ -97,6 +99,7 @@ def verify_modules(
     extra_lean_paths: list[str] | None = None,
     use_lake_env: bool = True,
     auto_discover_targets: bool = False,
+    strict_mathlib_linters: bool = False,
 ) -> dict:
     """Compile `sources` in isolation and run VerifyEquiv.lean (+ optional RefactorSites.lean)."""
     artifact = Path(artifact_dir).resolve()
@@ -195,11 +198,14 @@ def verify_modules(
     sites_data: dict[str, list[dict]] = {}
 
     try:
+        extra_opts = list(STRICT_MATHLIB_LEAN_OPTS) if strict_mathlib_linters else []
         for mod_name in compile_order_with_entry:
             rel = module_to_relpath(mod_name)
             args = [f"-DmaxHeartbeats={max_heartbeats}"]
             if enable_linters and mod_name in audited_modules:
                 args.append("-Dlinter.unusedVariables=true")
+            if extra_opts and mod_name in audited_modules:
+                args.extend(extra_opts)
             args.extend(["-o", str(rel.with_suffix(".olean")), str(rel)])
             run_cmd(args, f"compile:{mod_name}")
 
@@ -321,6 +327,8 @@ def check_modules(
     extra_lean_paths: list[str] | None = None,
     use_lake_env: bool = True,
     workdir: str | Path | None = None,
+    strict_mathlib_linters: bool = False,
+    inherit_lake_options: bool = True,
 ) -> dict:
     """Fast edit-loop Lean typecheck (skips VerifyEquiv & RefactorSites for ~1-2s iteration)."""
     if not audited_modules:
@@ -370,11 +378,20 @@ def check_modules(
         combined_output: list[str] = []
         error_msg: str | None = None
         status = "ok"
+        extra_opts: list[str] = []
+        if inherit_lake_options and project_root is not None:
+            extra_opts.extend(detect_lake_lean_options(project_root))
+        if strict_mathlib_linters:
+            for opt in STRICT_MATHLIB_LEAN_OPTS:
+                if opt not in extra_opts:
+                    extra_opts.append(opt)
         for mod_name in compile_order:
             rel = module_to_relpath(mod_name)
             args = [f"-DmaxHeartbeats={max_heartbeats}"]
             if enable_linters and mod_name in audited_modules:
                 args.append("-Dlinter.unusedVariables=true")
+            if extra_opts and mod_name in audited_modules:
+                args.extend(extra_opts)
             if len(compile_order) > 1:
                 args.extend(["-o", str(rel.with_suffix(".olean"))])
             args.append(str(rel))
