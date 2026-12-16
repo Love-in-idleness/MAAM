@@ -365,6 +365,124 @@ def inspect_lake_project(
     }
 
 
+def strip_lean_comments(source_text: str) -> str:
+    """Remove Lean `--` line comments and nested `/- ... -/` block comments while preserving strings."""
+    out: list[str] = []
+    i = 0
+    n = len(source_text)
+    block_depth = 0
+    in_string = False
+    while i < n:
+        ch = source_text[i]
+        nxt = source_text[i + 1] if i + 1 < n else ""
+        if block_depth > 0:
+            if ch == "/" and nxt == "-":
+                block_depth += 1
+                i += 2
+            elif ch == "-" and nxt == "/":
+                block_depth -= 1
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+        elif in_string:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+            elif ch == '"':
+                in_string = False
+                i += 1
+            else:
+                i += 1
+        else:
+            if ch == '"':
+                in_string = True
+                out.append(ch)
+                i += 1
+            elif ch == "/" and nxt == "-":
+                block_depth = 1
+                i += 2
+            elif ch == "-" and nxt == "-":
+                i += 2
+                while i < n and source_text[i] != "\n":
+                    i += 1
+            else:
+                out.append(ch)
+                i += 1
+    lines = [line.rstrip() for line in "".join(out).splitlines() if line.strip()]
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
+def count_docstrings(source_text: str) -> int:
+    """Count declaration docstrings (`/-- ... -/`) outside strings and nested comments."""
+    count = 0
+    i = 0
+    n = len(source_text)
+    block_depth = 0
+    in_string = False
+    while i < n:
+        ch = source_text[i]
+        nxt = source_text[i + 1] if i + 1 < n else ""
+        nxt2 = source_text[i + 2] if i + 2 < n else ""
+        if block_depth > 0:
+            if ch == "/" and nxt == "-":
+                block_depth += 1
+                i += 2
+            elif ch == "-" and nxt == "/":
+                block_depth -= 1
+                i += 2
+            else:
+                i += 1
+        elif in_string:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+            elif ch == '"':
+                in_string = False
+                i += 1
+            else:
+                i += 1
+        else:
+            if ch == '"':
+                in_string = True
+                i += 1
+            elif ch == "/" and nxt == "-":
+                if nxt2 == "-":
+                    count += 1
+                    block_depth = 1
+                    i += 3
+                else:
+                    block_depth = 1
+                    i += 2
+            elif ch == "-" and nxt == "-":
+                i += 2
+                while i < n and source_text[i] != "\n":
+                    i += 1
+            else:
+                i += 1
+    return count
+
+
+def measure_code_only(sources: dict[str, bytes]) -> dict:
+    """Measure comment-stripped source bytes, joint zlib-9/bzip2-9 bytes, and docstring count."""
+    stripped: dict[str, str] = {}
+    docstrings = 0
+    for name, blob in sources.items():
+        text = blob.decode("utf-8", errors="replace")
+        stripped[name] = strip_lean_comments(text)
+        docstrings += count_docstrings(text)
+    payload = canonical_json(stripped)
+    z_bytes = zlib.compress(payload, level=9, wbits=15)
+    b_bytes = bz2.compress(payload, compresslevel=9)
+    return {
+        "code_only_utf8_bytes": sum(len(v.encode("utf-8")) for v in stripped.values()),
+        "code_only_zlib_9_bytes": len(z_bytes),
+        "code_only_bzip2_9_bytes": len(b_bytes),
+        "docstring_count": docstrings,
+    }
+
+
 def measure_payload(sources: dict[str, bytes]) -> dict:
     """Informational joint byte size metrics (never substitutes for MAAM evaluation)."""
     payload = canonical_json({name: blob.decode("utf-8") for name, blob in sources.items()})
@@ -372,11 +490,16 @@ def measure_payload(sources: dict[str, bytes]) -> dict:
     b_bytes = bz2.compress(payload, compresslevel=9)
     if zlib.decompress(z_bytes) != payload or bz2.decompress(b_bytes) != payload:
         raise CompressionError("joint compression roundtrip failed")
+    code_only = measure_code_only(sources)
     return {
         "modules": sorted(sources),
         "source_utf8_bytes": sum(len(v) for v in sources.values()),
         "zlib_9_bytes": len(z_bytes),
         "bzip2_9_bytes": len(b_bytes),
+        "code_only_utf8_bytes": code_only["code_only_utf8_bytes"],
+        "code_only_zlib_9_bytes": code_only["code_only_zlib_9_bytes"],
+        "code_only_bzip2_9_bytes": code_only["code_only_bzip2_9_bytes"],
+        "docstring_count": code_only["docstring_count"],
         "payload_sha256": sha256_bytes(payload),
     }
 

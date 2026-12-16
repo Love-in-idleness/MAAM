@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import time
 
 from _common import (
@@ -253,6 +254,10 @@ def verify_modules(
                 "source_utf8_bytes": payload_metrics["source_utf8_bytes"],
                 "zlib_9_bytes": payload_metrics["zlib_9_bytes"],
                 "bzip2_9_bytes": payload_metrics["bzip2_9_bytes"],
+                "code_only_utf8_bytes": payload_metrics["code_only_utf8_bytes"],
+                "code_only_zlib_9_bytes": payload_metrics["code_only_zlib_9_bytes"],
+                "code_only_bzip2_9_bytes": payload_metrics["code_only_bzip2_9_bytes"],
+                "docstring_count": payload_metrics["docstring_count"],
                 "expr_nodes": sum(per_mod_nodes.values()),
                 "compile_seconds": round(sum(c["seconds"] for c in commands if c["stage"].startswith("compile:")), 6),
                 "by_module": {
@@ -302,3 +307,125 @@ def verify_modules(
     result["sites"] = sites_data
     write_json(artifact / "verify-result.json", result, overwrite=True)
     return result
+
+
+def check_modules(
+    sources: dict[str, bytes],
+    *,
+    audited_modules: list[str],
+    lean: str | None = None,
+    project_root: Path | None = None,
+    enable_linters: bool = True,
+    max_heartbeats: int = 200000,
+    per_command_timeout: float = 120.0,
+    extra_lean_paths: list[str] | None = None,
+    use_lake_env: bool = True,
+    workdir: str | Path | None = None,
+) -> dict:
+    """Fast edit-loop Lean typecheck (skips VerifyEquiv & RefactorSites for ~1-2s iteration)."""
+    if not audited_modules:
+        raise CompressionError("audited_modules must be nonempty")
+    missing_audited = [m for m in audited_modules if m not in sources]
+    if missing_audited:
+        raise CompressionError(f"audited modules missing from sources: {missing_audited}")
+
+    executable, lean_info = resolve_lean(lean, project_root=project_root)
+    deps_map = {mod: scan_imports(blob.decode("utf-8")) for mod, blob in sources.items()}
+    compile_order = topological_order(list(sources), deps_map)
+
+    tmp_ctx = None
+    if workdir is not None:
+        artifact = Path(workdir).resolve()
+        artifact.mkdir(parents=True, exist_ok=True)
+    else:
+        tmp_ctx = tempfile.TemporaryDirectory(prefix="compress-lean-check-")
+        artifact = Path(tmp_ctx.name).resolve()
+
+    try:
+        for mod_name, blob in sources.items():
+            dest = artifact / module_to_relpath(mod_name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(blob)
+
+        search_paths = [str(artifact)]
+        lake_paths: list[str] = []
+        if extra_lean_paths:
+            search_paths.extend(extra_lean_paths)
+            lake_paths.extend(extra_lean_paths)
+        if project_root is not None:
+            detected = detect_lake_search_paths(project_root, lean_info=lean_info, use_lake_env=use_lake_env)
+            search_paths.extend(detected)
+            lake_paths.extend(detected)
+        if lake_paths:
+            _symlink_prebuilt_siblings(artifact, lake_paths, set(sources))
+
+        env = dict(os.environ)
+        env.update(lean_info["env_override"])
+        existing_lp = env.get("LEAN_PATH", "")
+        if existing_lp:
+            search_paths.append(existing_lp)
+        env["LEAN_PATH"] = os.pathsep.join(dict.fromkeys(p for p in search_paths if p))
+
+        commands: list[dict] = []
+        combined_output: list[str] = []
+        error_msg: str | None = None
+        status = "ok"
+        for mod_name in compile_order:
+            rel = module_to_relpath(mod_name)
+            args = [f"-DmaxHeartbeats={max_heartbeats}"]
+            if enable_linters and mod_name in audited_modules:
+                args.append("-Dlinter.unusedVariables=true")
+            if len(compile_order) > 1:
+                args.extend(["-o", str(rel.with_suffix(".olean"))])
+            args.append(str(rel))
+            started = time.monotonic()
+            try:
+                proc = subprocess.run(
+                    [executable, *args],
+                    cwd=artifact,
+                    env=env,
+                    capture_output=True,
+                    timeout=per_command_timeout,
+                    check=False,
+                )
+                stdout, stderr, code = proc.stdout, proc.stderr, proc.returncode
+            except subprocess.TimeoutExpired as exc:
+                stdout, stderr, code = exc.stdout or b"", exc.stderr or b"", None
+            elapsed = round(time.monotonic() - started, 6)
+            decoded = (stdout + stderr).decode("utf-8", errors="replace")
+            combined_output.append(decoded)
+            commands.append({"stage": f"compile:{mod_name}", "returncode": code, "seconds": elapsed})
+            if code is None:
+                status = "timeout"
+                error_msg = f"Lean timed out during compile:{mod_name}"
+                break
+            if code != 0:
+                status = "failed"
+                error_msg = decoded[-3000:]
+                break
+
+        audited_blobs = {m: sources[m] for m in audited_modules}
+        payload = measure_payload(audited_blobs)
+        total_lines = sum(len(b.decode("utf-8", errors="replace").splitlines()) for b in audited_blobs.values())
+        out = {
+            "status": status,
+            "lean_version": lean_info["version"],
+            "audited_modules": list(audited_modules),
+            "compile_seconds": round(sum(c["seconds"] for c in commands), 6),
+            "commands": commands,
+            "diagnostics": parse_lean_diagnostics("\n".join(combined_output)),
+            "metrics": {
+                "lines": total_lines,
+                "source_utf8_bytes": payload["source_utf8_bytes"],
+                "zlib_9_bytes": payload["zlib_9_bytes"],
+                "code_only_utf8_bytes": payload["code_only_utf8_bytes"],
+                "code_only_zlib_9_bytes": payload["code_only_zlib_9_bytes"],
+                "docstring_count": payload["docstring_count"],
+            },
+        }
+        if error_msg is not None:
+            out["error"] = error_msg
+        return out
+    finally:
+        if tmp_ctx is not None:
+            tmp_ctx.cleanup()

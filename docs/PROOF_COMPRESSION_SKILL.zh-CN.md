@@ -16,8 +16,8 @@
    - 按四阶段局部闭环推进：
      - **阶段 0（`analyze`）— 冻结契约与绘制局部依赖锥**：运行 `VerifyEquiv.lean` 与 `cone_analysis.py` 冻结 `challenge.json`，输出四类角色归属（`root_target` / `statement_pinned` / `open_intermediate` / `dead`）、单调用者展开候选、过强 `And`/`Iff`/`structure` 接口弱化候选、独占子树瓶颈热点、模块内重复 `have` 簇，以及可直接交由 Agent 阅读的 `slice.md`。
      - **阶段 1（`run` Tier 1）— 零 LLM 确定性符号清理**：基于内核真实可达图的死声明裁剪（Tree-Shaking）、冗余 `import` 收敛、Lean 原生 `unusedVariables`/`unusedTactic` 诊断提取、死 `have` 删除、`compact_local` 与安全局部策略模式（`simpa`、单行 `by exact` 脱壳、连续 `intro` 合并）。
-     - **阶段 2（`run` Tier 2 + Agent 语义重构）— 展开、弱化、绕过与再封装**：结合 `cone-analysis.json` 与 `slice.md` 展开脆弱局部辅助引理、弱化冗余中间接口、用标准库或 Mathlib 结论绕过手写长证明，并对确实被多处复用（`in_degree >= 2`）的共享推理通过模块内或跨模块抽取（`lean/RefactorSites.lean`）重新封装。支持 `--edition readable`（默认，不启用不透明 `by grind` 压缩）、`--edition compact`（在 Lean >= 4.22 上启用 `by grind` 与假设引导 `by grind [h...]`）与 `--edition fast`。
-     - **阶段 3（`verify` + `export-study`）— 内核门禁、重构账本与只读交接**：对照 `challenge.json` 重新核验改动，自动生成内核驱动的 `refactor-ledger.json`（死声明删除、中间引理绕过/弱化、新增共享辅助及其调用者列表、丢弃导入以及词元/字节/`zlib-9`/`bzip2-9`/DAG 差值），并单向输出只读 `compression-receipt.json` 与 `study.json`。
+     - **阶段 2（`check` + `run` Tier 2 + Agent 语义重构）— 展开、弱化、绕过与再封装**：结合 `cone-analysis.json` 与 `slice.md`，迭代草稿期先用 `compress_pipeline.py check` 做 ~1–2 秒极速类型检查（返回编译诊断与去注释代码量/文档数），展开脆弱局部辅助引理、弱化冗余中间接口、用标准库或 Mathlib 结论绕过手写长证明，并对确实被多处复用（`in_degree >= 2`）的共享推理通过模块内或跨模块抽取（`lean/RefactorSites.lean`）重新封装；同时遵循边际收益 `< 2%`（最多 2 轮精修）的止损预算，并在 `--edition readable` 下保留既有公开文档注释（`/-- ... -/`）。支持 `--edition readable`（默认，不启用不透明 `by grind` 压缩）、`--edition compact`（在 Lean >= 4.22 上启用 `by grind` 与假设引导 `by grind [h...]`）与 `--edition fast`。
+     - **阶段 3（`verify` + `export-study`）— 内核门禁、重构账本与只读交接**：在里程碑与终验时对照 `challenge.json` 运行模块作用域加速版 `VerifyEquiv.lean`（默认跳过 `RefactorSites.lean`，支持 `--overwrite`），自动生成内核驱动的 `refactor-ledger.json`（死声明删除、中间引理绕过/弱化、新增共享辅助及其调用者列表、丢弃导入、`docstrings_dropped`、去注释 `code_only_*` 指标以及词元/字节/`zlib-9`/`bzip2-9`/DAG 差值），并单向输出只读 `compression-receipt.json` 与 `study.json`。
 2. **管道二：指标评价与整包核算管线（`python -m maam`）**
    - 通过 `maam precompression --study ...` 或 `maam external-reuse` 只读消费压缩产物，评价器不耦合任何证明压缩策略。
 

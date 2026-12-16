@@ -573,6 +573,72 @@ class SharedExtractionAndHandoffTests(unittest.TestCase):
         hdr = "theorem dist (htriangle : ∀ x y z, d x z ≤ d x y + d y z) (hsymm : ∀ x y, d x y = d y x) (h : 1 ≤ 2) :"
         self.assertEqual(local_rewrites.extract_universal_hyp_binders(hdr), ["htriangle", "hsymm"])
 
+    def test_strip_lean_comments_docstring_count_and_fast_check(self):
+        src = (
+            "/-! Module doc with /- nested -/ comment -/\n"
+            "/-- Public doc one -/\n"
+            "def msg : String := \"-- not a comment /-- neither -/\"\n"
+            "/-- Public doc two -/\n"
+            "theorem ok : True := by -- trailing comment\n"
+            "  trivial\n"
+        )
+        stripped = _common.strip_lean_comments(src)
+        self.assertIn('def msg : String := "-- not a comment /-- neither -/"', stripped)
+        self.assertNotIn("Module doc", stripped)
+        self.assertNotIn("Public doc", stripped)
+        self.assertNotIn("trailing comment", stripped)
+        self.assertEqual(_common.count_docstrings(src), 2)
+
+        # Verify diff_refactor_ledger catches dropped docstrings and reports code-only sizes.
+        before_audit = {
+            "all_goals_preserved": True,
+            "axioms": {"clean_kernel_axioms": True},
+            "sources": [{"module": "M", "source_tokens": 20, "expr_nodes": 30}],
+            "declarations": [],
+        }
+        after_audit = {
+            "all_goals_preserved": True,
+            "axioms": {"clean_kernel_axioms": True},
+            "sources": [{"module": "M", "source_tokens": 20, "expr_nodes": 30}],
+            "declarations": [],
+        }
+        ledger = cone_analysis.diff_refactor_ledger(
+            before_audit,
+            after_audit,
+            {"M": src.encode("utf-8")},
+            {"M": stripped.encode("utf-8")},
+            audited_modules=["M"],
+        )
+        self.assertEqual(ledger["delta"]["docstrings_before"], 2)
+        self.assertEqual(ledger["delta"]["docstrings_after"], 0)
+        self.assertEqual(ledger["delta"]["docstrings_dropped"], 2)
+        self.assertEqual(ledger["delta"]["code_only_utf8_bytes_saved"], 0)
+
+        # Real fast check on a minimal Lean module (and error detection on broken proof).
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td)
+            (proj / "Quick.lean").write_text(
+                "/-- Doc -/\ntheorem ok : 1 + 1 = 2 := rfl\n", encoding="utf-8"
+            )
+            ok_res = verify_portfolio.check_modules(
+                {"Quick": (proj / "Quick.lean").read_bytes()},
+                audited_modules=["Quick"],
+                project_root=proj,
+                use_lake_env=False,
+            )
+            self.assertEqual(ok_res["status"], "ok")
+            self.assertEqual(ok_res["metrics"]["docstring_count"], 1)
+            self.assertGreater(ok_res["metrics"]["code_only_utf8_bytes"], 0)
+
+            bad_res = verify_portfolio.check_modules(
+                {"Quick": b"theorem broken : 1 = 2 := rfl\n"},
+                audited_modules=["Quick"],
+                project_root=proj,
+                use_lake_env=False,
+            )
+            self.assertEqual(bad_res["status"], "failed")
+            self.assertIn("error", bad_res)
+
 
 if __name__ == "__main__":
     unittest.main()

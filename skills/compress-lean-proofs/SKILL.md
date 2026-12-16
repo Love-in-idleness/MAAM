@@ -49,7 +49,10 @@ Pick an explicit target edition before refactoring:
 
 - **`readable`:** Clear mathematical structure, meaningful shared local lemmas,
   concise proofs without opaque tactic golf (`--edition readable` disables
-  automated `by grind` collapse).
+  automated `by grind` collapse). **Preserve existing public declaration
+  docstrings (`/-- ... -/`)** — never strip public docs to game raw UTF-8 bytes;
+  optimize genuine code complexity (`source_tokens`, `expr_nodes`, and
+  `code_only_zlib_9_bytes`).
 - **`compact` (default):** Minimal total source tokens, UTF-8 bytes, compressed
   bytes, and kernel DAG nodes—aggressively inline thin wrappers and allow
   verified `by grind` / `by grind [h...]` collapse.
@@ -111,7 +114,32 @@ and refactor semantically across local declaration boundaries:
 5. **Re-encapsulate Genuine Shared Math:** After unrolling and simplifying,
    factor out only helpers that are genuinely reused (`in_degree >= 2`) or keep
    the `readable` edition clean and modular. Keep lines `<= 100` characters for
-   Mathlib / `formal-papers` style compliance.
+   Mathlib / `formal-papers` style compliance, and keep existing public
+   docstrings intact (`docstrings_dropped == 0` on retained public declarations).
+
+#### Fast/Slow Edit Loop & Stop-Loss Budget (CRITICAL FOR EFFICIENCY)
+
+Do **not** invoke full `verify` after every small edit. Split fast compilation from
+full kernel equivalence auditing:
+
+1. **Iterate with fast `check` (~1–2s):** During exploration, Mathlib lookup, and
+   incremental rewrites, run `compress_pipeline.py check` to get instant Lean
+   typechecking, diagnostics, and comment-stripped byte / docstring counts:
+   ```bash
+   python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py check \
+     --project-dir /path/to/project \
+     --module MyPkg.MyModule
+   ```
+2. **Gate at milestones & delivery with `verify` (~4–6s):** Run
+   `compress_pipeline.py verify --overwrite` only after finishing a coherent
+   structural batch (e.g., after dead-code + bottleneck bypass, and once more
+   after re-encapsulation & import cleanup).
+3. **Stop-Loss / Diminishing-Returns Rule:** Once all dead branches, over-strong
+   interfaces, heavy exclusive bottlenecks, redundant imports, and obvious shared
+   helpers are resolved, **stop polishing** as soon as an additional pass yields
+   `< 2%` reduction in both `source_tokens` and `expr_nodes` (or after at most 2
+   targeted polish passes). Do not burn dozens of steps micro-golfing single
+   tactic lines.
 
 ### Stage 2: Mechanical Cleanup Pre/Post-Pass (`run`, Optional)
 
@@ -143,17 +171,21 @@ python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py verify \
   --challenge /tmp/compress-analyze/challenge.json \
   --project-dir /path/to/project \
   --source-dir /tmp/edited-copy \
-  --workdir /tmp/compress-verify
+  --workdir /tmp/compress-verify \
+  --overwrite
 ```
 
 `verify` checks exact root goal preservation + stratified axiom purity via
-`lean/VerifyEquiv.lean` and automatically writes **`refactor-ledger.json`**
+`lean/VerifyEquiv.lean` (skipping `RefactorSites.lean` by default for speed;
+pass `--inspect-sites` if needed) and automatically writes **`refactor-ledger.json`**
 recording:
 - `deleted_dead_declarations` & `inlined_or_bypassed_intermediates`;
 - `weakened_or_retyped_intermediates` (changed intermediate signatures);
 - `reproved_declarations` & newly `introduced_helpers` (with caller counts);
-- `dropped_imports` / `added_imports` and exact deltas in tokens, UTF-8 bytes,
-  `zlib-9`, `bzip2-9`, and kernel DAG `expr_nodes`.
+- `dropped_imports` / `added_imports`, `docstrings_before` / `docstrings_after` /
+  `docstrings_dropped`, and exact deltas in `source_tokens`, UTF-8 bytes,
+  `zlib-9`, `bzip2-9`, **comment-stripped (`code_only_*`) bytes / `zlib-9`**,
+  and kernel DAG `expr_nodes`.
 
 Only accept the result when `verify` exits `0` (`status == "verified"`,
 `all_goals_preserved == true`, `clean_kernel_axioms == true`). If the target

@@ -2,6 +2,8 @@
 """Composable CLI orchestrator for the standalone compress-lean-proofs skill.
 
 Subcommands:
+  analyze       Freeze baseline Challenge signatures & generate local cone hotspots (`slice.md`).
+  check         Fast edit-loop Lean typecheck (~1-2s; skips VerifyEquiv & RefactorSites).
   scan          Freeze baseline Challenge signatures & surface Tier 1-3 opportunities.
   run           Execute automated Tier 0 -> Tier 1 -> Tier 2 compression & verification.
   verify        Verify manually/Agent-edited Lean files against a frozen Challenge file.
@@ -16,6 +18,7 @@ import base64
 import json
 from pathlib import Path
 import re
+import shutil
 import sys
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -55,7 +58,7 @@ from tree_shake import (
     prune_dead_declarations,
     remove_import_line,
 )
-from verify_portfolio import verify_modules
+from verify_portfolio import check_modules, verify_modules
 
 SHARED_MODULE_DEFAULT = "CompressedShared"
 _TRY_THIS_EXACT_RE = re.compile(
@@ -1151,6 +1154,8 @@ def verify_against_challenge(
     use_lake_env: bool = True,
     baseline_audit_path: Path | None = None,
     baseline_dir: Path | None = None,
+    inspect_sites: bool = False,
+    overwrite: bool = False,
 ) -> dict:
     """Verify manually/Agent-edited Lean modules against a frozen Challenge file and emit refactor ledger."""
     challenge_file = Path(challenge_path).resolve()
@@ -1161,17 +1166,20 @@ def verify_against_challenge(
     prefixes = challenge.get("allowed_module_prefixes") or None
     if prefixes:
         prefixes = list(dict.fromkeys([*prefixes, *sources.keys()]))
+    work = Path(workdir).resolve()
+    if overwrite and work.exists():
+        shutil.rmtree(work)
     res = verify_modules(
         sources,
         audited_modules=audited,
         targets=challenge["targets"],
-        artifact_dir=workdir,
+        artifact_dir=work,
         lean=lean,
         project_root=project_root or source_dir,
         allowed_module_prefixes=prefixes,
         declared_assumption_axioms=challenge.get("declared_assumption_axioms"),
         declared_assumption_prefixes=challenge.get("declared_assumption_prefixes"),
-        inspect_sites=True,
+        inspect_sites=inspect_sites,
         use_lake_env=use_lake_env,
     )
     if res["status"] == "verified":
@@ -1226,6 +1234,16 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--no-exact-reproof", action="store_true")
             p.add_argument("--no-grind", action="store_true", help="disable Lean >= 4.22 `by grind` proof collapse")
 
+    pc = sub.add_parser("check", help="fast edit-loop Lean typecheck (~1-2s; skips VerifyEquiv & RefactorSites)")
+    pc.add_argument("--project-dir", required=True, type=Path, help="Lean project root directory")
+    pc.add_argument("--module", action="append", default=[], required=True, help="module to typecheck (repeatable)")
+    pc.add_argument("--background-module", action="append", default=[], help="fixed background module")
+    pc.add_argument("--lean", help="explicit Lean executable path")
+    pc.add_argument("--no-lake-env", action="store_true", help="skip `lake env printenv LEAN_PATH` auto-probing")
+    pc.add_argument("--no-linters", action="store_true", help="disable unusedVariables linter during fast check")
+    pc.add_argument("--workdir", type=Path, help="optional persistent scratch dir (defaults to temp dir)")
+    pc.add_argument("--output", type=Path, help="write a copy of JSON output to a new file")
+
     pv = sub.add_parser("verify", help="verify edited sources against a frozen challenge.json and emit refactor-ledger.json")
     pv.add_argument("--challenge", required=True, type=Path)
     pv.add_argument("--source-dir", required=True, type=Path)
@@ -1235,6 +1253,8 @@ def build_parser() -> argparse.ArgumentParser:
     pv.add_argument("--workdir", required=True, type=Path)
     pv.add_argument("--lean", help="explicit Lean executable path")
     pv.add_argument("--no-lake-env", action="store_true")
+    pv.add_argument("--inspect-sites", action="store_true", help="also run RefactorSites.lean (disabled by default for speed)")
+    pv.add_argument("--overwrite", action="store_true", help="replace existing --workdir before running verify")
     pv.add_argument("--output", type=Path)
 
     pe = sub.add_parser("export-study", help="export a read-only study.json for `maam precompression`")
@@ -1327,6 +1347,23 @@ def main(argv=None) -> int:
                 print(json.dumps(report, ensure_ascii=False, indent=2))
             return 0 if report.get("status") in {"analyzed", "scanned", "compressed_verified"} else 2
 
+        if args.command == "check":
+            sources = load_project_sources(args.project_dir, args.module, args.background_module)
+            report = check_modules(
+                sources,
+                audited_modules=args.module,
+                lean=args.lean,
+                project_root=args.project_dir,
+                enable_linters=not args.no_linters,
+                use_lake_env=not args.no_lake_env,
+                workdir=args.workdir,
+            )
+            if args.output:
+                write_json(args.output, report)
+            else:
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 0 if report["status"] == "ok" else 3
+
         if args.command == "verify":
             report = verify_against_challenge(
                 args.challenge,
@@ -1337,6 +1374,8 @@ def main(argv=None) -> int:
                 project_root=args.project_dir or args.source_dir,
                 use_lake_env=not args.no_lake_env,
                 baseline_audit_path=args.baseline_audit,
+                inspect_sites=args.inspect_sites,
+                overwrite=args.overwrite,
             )
             if args.output:
                 write_json(args.output, report)

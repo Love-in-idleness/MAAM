@@ -61,14 +61,25 @@ Check `lean.version` in `analyze-receipt.json` before choosing tactics:
 | `exact?`, `apply?`, `rw?` | Lean 4.x (`Init` / `Mathlib`) | `readable`, `compact`, `fast` | Always materialize `Try this:` into a concrete term before finalizing. |
 | `ring`, `linarith`, `nlinarith`, `positivity`, `gcongr`, `aesop?` | `Mathlib` | `readable`, `compact` | Use only when Mathlib is already imported; never add heavy Mathlib imports to shrink an `Init`-only file. |
 
-## 4. Edition Rules & Refactor Ledger Discipline
+## 4. Edition Rules, Verification Loop & Stop-Loss Discipline
 
 - **`readable`:** Prioritize human clarity—meaningful lemma names, concise
-  structured proofs, pinned `simp only`, zero opaque `by grind` golf.
-- **`compact`:** Minimize total charged tokens, UTF-8 bytes, `zlib-9`/`bzip2-9`
-  bytes, and kernel DAG nodes while respecting repository style linters (`<= 100`
-  chars/line).
+  structured proofs, pinned `simp only`, zero opaque `by grind` golf. **Do not
+  delete existing public docstrings (`/-- ... -/`)** to artificially lower raw
+  UTF-8 bytes; judge compression by `source_tokens`, `expr_nodes`, and
+  `code_only_zlib_9_bytes`.
+- **`compact`:** Minimize total charged tokens, comment-stripped bytes,
+  `zlib-9`/`bzip2-9` bytes, and kernel DAG nodes while respecting repository
+  style linters (`<= 100` chars/line).
 - **`fast`:** Minimize `compile_seconds` and import closure.
+- **Fast/Slow Loop:** Run `analyze` once upfront → iterate edits using fast
+  `compress_pipeline.py check` (~1–2s) → run full `compress_pipeline.py verify
+  --overwrite` only at structural milestones and final handoff.
+- **Stop-Loss Budget:** After landing dead-branch pruning, interface weakening,
+  bottleneck bypass, redundant import cleanup, and genuine shared helper
+  re-encapsulation, stop once a polish pass yields `< 2%` savings in both
+  `source_tokens` and `expr_nodes` (or after at most 2 polish passes).
 - **Always record `refactor-ledger.json` via `verify`:** Distinguish what was
   saved by deleting dead code, unrolling/inlining intermediates, weakening
-  over-strong statements, bypassing heavy subtrees, vs. tactic-level golfing.
+  over-strong statements, bypassing heavy subtrees, vs. tactic-level golfing,
+  alongside `code_only_*` metrics and `docstrings_dropped`.

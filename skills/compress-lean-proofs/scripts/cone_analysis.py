@@ -665,13 +665,29 @@ def diff_refactor_ledger(
 
     def _sum_metrics(audit_obj: dict, src_map: dict[str, bytes], mod_list: list[str]) -> dict:
         charged = {m: src_map[m] for m in mod_list if m in src_map}
-        payload = measure_payload(charged) if charged else {"source_utf8_bytes": 0, "zlib_9_bytes": 0, "bzip2_9_bytes": 0}
+        payload = (
+            measure_payload(charged)
+            if charged
+            else {
+                "source_utf8_bytes": 0,
+                "zlib_9_bytes": 0,
+                "bzip2_9_bytes": 0,
+                "code_only_utf8_bytes": 0,
+                "code_only_zlib_9_bytes": 0,
+                "code_only_bzip2_9_bytes": 0,
+                "docstring_count": 0,
+            }
+        )
         src_rows = audit_obj.get("sources", [])
         return {
             "source_tokens": sum(int(r.get("source_tokens", 0)) for r in src_rows),
             "source_utf8_bytes": payload["source_utf8_bytes"],
             "zlib_9_bytes": payload["zlib_9_bytes"],
             "bzip2_9_bytes": payload["bzip2_9_bytes"],
+            "code_only_utf8_bytes": payload["code_only_utf8_bytes"],
+            "code_only_zlib_9_bytes": payload["code_only_zlib_9_bytes"],
+            "code_only_bzip2_9_bytes": payload["code_only_bzip2_9_bytes"],
+            "docstring_count": payload["docstring_count"],
             "expr_nodes": sum(int(r.get("expr_nodes", 0)) for r in src_rows),
         }
 
@@ -689,6 +705,12 @@ def diff_refactor_ledger(
             "source_utf8_bytes_saved": b_met["source_utf8_bytes"] - a_met["source_utf8_bytes"],
             "zlib_9_bytes_saved": b_met["zlib_9_bytes"] - a_met["zlib_9_bytes"],
             "bzip2_9_bytes_saved": b_met["bzip2_9_bytes"] - a_met["bzip2_9_bytes"],
+            "code_only_utf8_bytes_saved": b_met["code_only_utf8_bytes"] - a_met["code_only_utf8_bytes"],
+            "code_only_zlib_9_bytes_saved": b_met["code_only_zlib_9_bytes"] - a_met["code_only_zlib_9_bytes"],
+            "code_only_bzip2_9_bytes_saved": b_met["code_only_bzip2_9_bytes"] - a_met["code_only_bzip2_9_bytes"],
+            "docstrings_before": b_met["docstring_count"],
+            "docstrings_after": a_met["docstring_count"],
+            "docstrings_dropped": max(0, b_met["docstring_count"] - a_met["docstring_count"]),
             "expr_nodes_saved": b_met["expr_nodes"] - a_met["expr_nodes"],
             "user_declarations_before": len(b_map),
             "user_declarations_after": len(a_map),

@@ -161,7 +161,63 @@ def isDeclaredAssumption (cfg : Config) (axName modName : String) : Bool :=
   matchesAnyPrefix axName (cfgDeclaredAssumptionPrefixes cfg) ||
   matchesAnyPrefix modName (cfgDeclaredAssumptionPrefixes cfg)
 
-def reachableFrom (env : Environment) (roots : List Name) : IO (Std.HashSet Name) := do
+def constUsedNames (info : ConstantInfo) : Array Name :=
+  let s := info.type.getUsedConstants
+  match info.value? (allowOpaque := true) with
+  | some v => s ++ v.getUsedConstants
+  | none => s
+
+def moduleConstants (env : Environment) (modSet : Std.HashSet String) :
+    Array (Name × ConstantInfo) := Id.run do
+  let mut out : Array (Name × ConstantInfo) := #[]
+  let modNames := env.header.moduleNames
+  let modData := env.header.moduleData
+  for idx in [:modNames.size] do
+    if modSet.contains modNames[idx]!.toString then
+      for name in modData[idx]!.constNames do
+        if let some info := env.find? name then
+          out := out.push (name, info)
+  return out
+
+def reverseImportClosure (env : Environment) (seedMods : Std.HashSet String) :
+    Std.HashSet String := Id.run do
+  let modNames := env.header.moduleNames
+  let modData := env.header.moduleData
+  let mut revEdges : Std.HashMap String (Array String) := {}
+  for idx in [:modNames.size] do
+    let m := modNames[idx]!.toString
+    for imp in modData[idx]!.imports do
+      let dep := imp.module.toString
+      revEdges := revEdges.insert dep ((revEdges.getD dep #[]).push m)
+  let mut seen : Std.HashSet String := {}
+  let mut queue : Array String := seedMods.toList.toArray
+  while !queue.isEmpty do
+    let cur := queue.back!
+    queue := queue.pop
+    if seen.contains cur then continue
+    seen := seen.insert cur
+    for user in revEdges.getD cur #[] do
+      if !seen.contains user then
+        queue := queue.push user
+  return seen
+
+def reachableFromScoped (env : Environment) (roots : List Name)
+    (allowedMods : Std.HashSet String) : Std.HashSet Name := Id.run do
+  let mut queue : Array Name := roots.toArray
+  let mut seen : Std.HashSet Name := {}
+  while !queue.isEmpty do
+    let name := queue.back!
+    queue := queue.pop
+    if seen.contains name then continue
+    if !(allowedMods.contains (moduleOf env name)) then continue
+    seen := seen.insert name
+    let some info := env.find? name | continue
+    for dep in constUsedNames info do
+      if !seen.contains dep then
+        queue := queue.push dep
+  return seen
+
+def reachableFull (env : Environment) (roots : List Name) : Std.HashSet Name := Id.run do
   let mut queue : Array Name := roots.toArray
   let mut seen : Std.HashSet Name := {}
   while !queue.isEmpty do
@@ -170,11 +226,9 @@ def reachableFrom (env : Environment) (roots : List Name) : IO (Std.HashSet Name
     if seen.contains name then continue
     seen := seen.insert name
     let some info := env.find? name | continue
-    let (_, sigRefs) ← IO.ofExcept (exprStats info.type)
-    queue := queue ++ sigRefs.toArray
-    if let some value := info.value? (allowOpaque := true) then
-      let (_, valRefs) ← IO.ofExcept (exprStats value)
-      queue := queue ++ valRefs.toArray
+    for dep in constUsedNames info do
+      if !seen.contains dep then
+        queue := queue.push dep
   return seen
 
 def isUserDecl (name : Name) : Bool :=
@@ -317,14 +371,18 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
     if !(importedModules.contains mod) then
       throw <| IO.userError s!"audited module not imported by entry: {mod}"
 
+  let auditedModSet : Std.HashSet String :=
+    cfg.auditedModules.foldl (fun s m => s.insert m) {}
+  let allAuditedDecls := moduleConstants env auditedModSet
+  let canReachAuditedMods := reverseImportClosure env auditedModSet
+
   let effectiveTargets : List TargetSpec ←
     if !cfg.targets.isEmpty then
       pure cfg.targets
     else if cfg.autoDiscoverTargets.getD false then
       let mut found : List String := []
-      for (name, info) in env.constants.toList do
-        let mod := moduleOf env name
-        if cfg.auditedModules.contains mod && !name.isInternal && !isPrivateName name then
+      for (name, info) in allAuditedDecls do
+        if !name.isInternal && !isPrivateName name then
           if let .thmInfo _ := info then
             let rangeOpt := declRangeExt.find? (level := .exported) env name <|>
               declRangeExt.find? (level := .server) env name
@@ -397,11 +455,11 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
         failureReasons := failureReasons ++ ["target has no proof value"]
         pure (0, [])
 
-    let reach ← reachableFrom env [tName]
+    let reach := reachableFromScoped env [tName] canReachAuditedMods
     perTargetReach := perTargetReach ++ [(target.name, reach)]
     allTargetRoots := allTargetRoots ++ [tName]
     let reachedAudited := (reach.toList.filter fun n =>
-      isUserDecl n && cfg.auditedModules.contains (moduleOf env n)).map Name.toString
+      isUserDecl n && auditedModSet.contains (moduleOf env n)).map Name.toString
       |>.mergeSort (· < ·)
 
     targetRows := targetRows.push <| Json.mkObj [
@@ -419,15 +477,14 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
       ("direct_proof_dependencies", toJson (directRefs.map Name.toString |>.mergeSort (· < ·))),
       ("reachable_audited_declarations", toJson reachedAudited)]
 
-  let sigReach ← reachableFrom env allTargetSigSeeds
+  let sigReach := reachableFromScoped env allTargetSigSeeds canReachAuditedMods
   let rootSet : Std.HashSet Name := allTargetRoots.foldl (fun s n => s.insert n) {}
 
-  -- Audit axioms and unsafe dependencies across auditedModules and all target closures.
+  -- Audit axioms and unsafe dependencies across auditedModules and all target closures (single pass).
   let mut auditRoots : List Name := allTargetRoots
-  for (name, _) in env.constants.toList do
-    if cfg.auditedModules.contains (moduleOf env name) then
-      auditRoots := name :: auditRoots
-  let fullClosure ← reachableFrom env auditRoots
+  for (name, _) in allAuditedDecls do
+    auditRoots := name :: auditRoots
+  let fullClosure := reachableFull env auditRoots
 
   let mut coreAxioms : Std.HashSet String := {}
   let mut declaredAssumptions : Std.HashSet String := {}
@@ -459,9 +516,8 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
 
   let mut auditedConstants : List (Name × ConstantInfo) := []
   let mut auditedSet : Std.HashSet Name := {}
-  for (name, info) in env.constants.toList do
-    let mod := moduleOf env name
-    if cfg.auditedModules.contains mod && isUserDecl name then
+  for (name, info) in allAuditedDecls do
+    if isUserDecl name then
       auditedConstants := (name, info) :: auditedConstants
       auditedSet := auditedSet.insert name
   let sortedConstants := auditedConstants.mergeSort (fun a b => a.1.toString < b.1.toString)
