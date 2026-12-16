@@ -24,6 +24,7 @@ structure Config where
   entryModules : List String
   auditedModules : List String
   targets : List TargetSpec
+  autoDiscoverTargets : Option Bool := none
   sources : Option (List SourceSpec) := none
   allowedModulePrefixes : Option (List String) := none
   allowedCoreAxioms : Option (List String) := none
@@ -181,6 +182,130 @@ def isUserDecl (name : Name) : Bool :=
   else if isPrivateName name then !(privateToUserName name).isInternal
   else false
 
+def displayDeclName (name : Name) : String :=
+  if isPrivateName name then (privateToUserName name).toString else name.toString
+
+def peelForall : Expr → Expr
+  | .forallE _ _ b _ => peelForall b
+  | .mdata _ b => peelForall b
+  | e => e
+
+def andArity : Expr → Nat
+  | .app (.app (.const ``And _) _) rhs => 1 + andArity rhs
+  | .mdata _ b => andArity b
+  | _ => 1
+
+def returnShapeOf (ty : Expr) : String × Nat :=
+  let body := peelForall ty
+  match body.getAppFn with
+  | .const ``And _ => ("and", andArity body)
+  | .const ``Iff _ => ("iff", 2)
+  | .const ``Exists _ => ("exists", 2)
+  | _ => ("other", 1)
+
+def appHeadConst? : Expr → Option Name
+  | .mdata _ b => appHeadConst? b
+  | e =>
+    match e.getAppFn with
+    | .const n _ => some n
+    | _ => none
+
+structure UsageTracker where
+  -- callee declaration name -> set of usage tags ("left", "right", "mp", "mpr", "whole")
+  declUses : Std.HashMap Name (Std.HashSet String) := {}
+  -- structure inductive name -> set of used field indices
+  structFieldUses : Std.HashMap Name (Std.HashSet Nat) := {}
+
+def UsageTracker.addDeclUse (st : UsageTracker) (callee : Name) (tag : String) : UsageTracker :=
+  let prev := st.declUses.getD callee {}
+  { st with declUses := st.declUses.insert callee (prev.insert tag) }
+
+def UsageTracker.addFieldUse (st : UsageTracker) (structName : Name) (idx : Nat) : UsageTracker :=
+  let prev := st.structFieldUses.getD structName {}
+  { st with structFieldUses := st.structFieldUses.insert structName (prev.insert idx) }
+
+def collectUsageInExpr (env : Environment) (auditedSet : Std.HashSet Name)
+    (root : Expr) (init : UsageTracker) : UsageTracker := Id.run do
+  let mut st := init
+  let mut seen : Std.HashSet ExprStructEq := {}
+  let mut pending : Array Expr := #[root]
+  let mut projectedTargets : Std.HashSet ExprStructEq := {}
+  while !pending.isEmpty do
+    let e := pending.back!
+    pending := pending.pop
+    if seen.contains ⟨e⟩ then continue
+    seen := seen.insert ⟨e⟩
+    match e with
+    | .mdata _ v =>
+      pending := pending.push v
+    | .proj sName idx target =>
+      st := st.addFieldUse sName idx
+      if let some callee := appHeadConst? target then
+        if auditedSet.contains callee then
+          projectedTargets := projectedTargets.insert ⟨target⟩
+          if sName == ``And then
+            st := st.addDeclUse callee (if idx == 0 then "left" else "right")
+          else if sName == ``Iff then
+            st := st.addDeclUse callee (if idx == 0 then "mp" else "mpr")
+          else
+            st := st.addDeclUse callee s!"proj:{idx}"
+      pending := pending.push target
+    | .app _ _ =>
+      let fn := e.getAppFn
+      let args := e.getAppArgs
+      let mut handled := false
+      if let .const fnName _ := fn then
+        if let some projInfo := env.getProjectionFnInfo? fnName then
+          if let some (.ctorInfo cinfo) := env.find? projInfo.ctorName then
+            st := st.addFieldUse cinfo.induct projInfo.i
+        if (fnName == ``And.left || fnName == ``And.right) && args.size >= 3 then
+          let target := args[2]!
+          if let some callee := appHeadConst? target then
+            if auditedSet.contains callee then
+              projectedTargets := projectedTargets.insert ⟨target⟩
+              st := st.addDeclUse callee (if fnName == ``And.left then "left" else "right")
+              for a in args do pending := pending.push a
+              handled := true
+        else if (fnName == ``Iff.mp || fnName == ``Iff.mpr) && args.size >= 3 then
+          let target := args[2]!
+          if let some callee := appHeadConst? target then
+            if auditedSet.contains callee then
+              projectedTargets := projectedTargets.insert ⟨target⟩
+              st := st.addDeclUse callee (if fnName == ``Iff.mp then "mp" else "mpr")
+              for a in args do pending := pending.push a
+              handled := true
+        else if (fnName == ``And.casesOn || fnName == ``And.rec) && args.size >= 5 then
+          -- And.casesOn {a b} {motive} t (fun h1 h2 => body)
+          let target := args[3]!
+          let kont := args[4]!
+          if let some callee := appHeadConst? target then
+            if auditedSet.contains callee then
+              match kont with
+              | .lam _ _ (.lam _ _ body _) _ =>
+                projectedTargets := projectedTargets.insert ⟨target⟩
+                if body.hasLooseBVar 1 then st := st.addDeclUse callee "left"
+                if body.hasLooseBVar 0 then st := st.addDeclUse callee "right"
+                for a in args do pending := pending.push a
+                handled := true
+              | _ => pure ()
+        else if auditedSet.contains fnName then
+          if !(projectedTargets.contains ⟨e⟩) then
+            st := st.addDeclUse fnName "whole"
+          for a in args do pending := pending.push a
+          handled := true
+      if !handled then
+        pending := pending.push fn
+        for a in args do pending := pending.push a
+    | .const n _ =>
+      if auditedSet.contains n && !(projectedTargets.contains ⟨e⟩) then
+        st := st.addDeclUse n "whole"
+    | .lam _ t b _ | .forallE _ t b _ =>
+      pending := pending.push t |>.push b
+    | .letE _ t v b _ =>
+      pending := pending.push t |>.push v |>.push b
+    | _ => pure ()
+  return st
+
 def audit (env : Environment) (cfg : Config) : IO Json := do
   let importedModules := env.header.moduleNames.toList.map Name.toString
   let allowedModPrefixes := cfgAllowedModulePrefixes cfg
@@ -192,13 +317,34 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
     if !(importedModules.contains mod) then
       throw <| IO.userError s!"audited module not imported by entry: {mod}"
 
+  let effectiveTargets : List TargetSpec ←
+    if !cfg.targets.isEmpty then
+      pure cfg.targets
+    else if cfg.autoDiscoverTargets.getD false then
+      let mut found : List String := []
+      for (name, info) in env.constants.toList do
+        let mod := moduleOf env name
+        if cfg.auditedModules.contains mod && !name.isInternal && !isPrivateName name then
+          if let .thmInfo _ := info then
+            let rangeOpt := declRangeExt.find? (level := .exported) env name <|>
+              declRangeExt.find? (level := .server) env name
+            if rangeOpt.isSome then
+              found := name.toString :: found
+      let sortedFound := found.mergeSort (· < ·)
+      if sortedFound.isEmpty then
+        throw <| IO.userError "autoDiscoverTargets found no public named theorems in auditedModules"
+      pure (sortedFound.map fun n => { name := n })
+    else
+      throw <| IO.userError "targets must be nonempty unless autoDiscoverTargets is true"
+
   -- Audit each target theorem and record its reachable dependency set.
   let mut targetRows : Array Json := #[]
   let mut perTargetReach : List (String × Std.HashSet Name) := []
   let mut allTargetRoots : List Name := []
+  let mut allTargetSigSeeds : List Name := []
   let mut allGoalsPreserved : Bool := true
 
-  for target in cfg.targets do
+  for target in effectiveTargets do
     let tName := target.name.toName
     let some info := env.find? tName
       | throw <| IO.userError s!"unknown target declaration: {target.name}"
@@ -242,7 +388,8 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
     if !preserved then
       allGoalsPreserved := false
 
-    let (sigNodes, _) ← IO.ofExcept (exprStats info.type)
+    let (sigNodes, sigRefs) ← IO.ofExcept (exprStats info.type)
+    allTargetSigSeeds := allTargetSigSeeds ++ sigRefs
     let (bodyNodes, directRefs) ← match info.value? (allowOpaque := true) with
       | some v => IO.ofExcept (exprStats v)
       | none =>
@@ -271,6 +418,9 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
       ("proof_expr_nodes", toJson bodyNodes),
       ("direct_proof_dependencies", toJson (directRefs.map Name.toString |>.mergeSort (· < ·))),
       ("reachable_audited_declarations", toJson reachedAudited)]
+
+  let sigReach ← reachableFrom env allTargetSigSeeds
+  let rootSet : Std.HashSet Name := allTargetRoots.foldl (fun s n => s.insert n) {}
 
   -- Audit axioms and unsafe dependencies across auditedModules and all target closures.
   let mut auditRoots : List Name := allTargetRoots
@@ -301,18 +451,29 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
         untrackedOrSorry := untrackedOrSorry.insert axStr
     | _ => pure ()
 
-  -- Inventory declarations in auditedModules (including reachability, dead status, and line ranges).
+  -- Inventory declarations in auditedModules (including reachability, role, projections, and line ranges).
   let mut declRows : Array Json := #[]
   let mut moduleNodes : Std.HashMap String Nat := {}
   for mod in cfg.auditedModules do
     moduleNodes := moduleNodes.insert mod 0
 
   let mut auditedConstants : List (Name × ConstantInfo) := []
+  let mut auditedSet : Std.HashSet Name := {}
   for (name, info) in env.constants.toList do
     let mod := moduleOf env name
     if cfg.auditedModules.contains mod && isUserDecl name then
       auditedConstants := (name, info) :: auditedConstants
+      auditedSet := auditedSet.insert name
   let sortedConstants := auditedConstants.mergeSort (fun a b => a.1.toString < b.1.toString)
+
+  -- Collect projection / conjunct / structure-field usage across all live audited declarations.
+  let mut usage : UsageTracker := {}
+  for (name, info) in sortedConstants do
+    let reachedBy := (perTargetReach.filter fun (_, r) => r.contains name).map (·.1)
+    if !reachedBy.isEmpty then
+      usage := collectUsageInExpr env auditedSet info.type usage
+      if let some v := info.value? (allowOpaque := true) then
+        usage := collectUsageInExpr env auditedSet v usage
 
   for (name, info) in sortedConstants do
     let mod := moduleOf env name
@@ -323,6 +484,11 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
     let prev := moduleNodes.getD mod 0
     moduleNodes := moduleNodes.insert mod (prev + sigNodes + valNodes)
     let reachedBy := (perTargetReach.filter fun (_, r) => r.contains name).map (·.1)
+    let role : String :=
+      if rootSet.contains name then "root_target"
+      else if sigReach.contains name then "statement_pinned"
+      else if !reachedBy.isEmpty then "open_intermediate"
+      else "dead"
     let rangeOpt := declRangeExt.find? (level := .exported) env name <|>
       declRangeExt.find? (level := .server) env name
     let (startLine, endLine) := match rangeOpt with
@@ -331,12 +497,46 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
     let mut directSet : Std.HashSet String := {}
     for dep in sigRefs ++ valRefs do
       directSet := directSet.insert dep.toString
+    let mut sigDepSet : Std.HashSet String := {}
+    for dep in sigRefs do
+      sigDepSet := sigDepSet.insert dep.toString
+    let mut valDepSet : Std.HashSet String := {}
+    for dep in valRefs do
+      valDepSet := valDepSet.insert dep.toString
+    let (retShape, retArity) := returnShapeOf info.type
+    let usedProj := (usage.declUses.getD name {}).toList.mergeSort (· < ·)
+    let structFields : List String :=
+      if isStructure env name then
+        (getStructureFields env name).toList.map Name.toString
+      else []
+    let usedFieldIdxs := usage.structFieldUses.getD name {}
+    let unusedFields : List String := Id.run do
+      let mut out : List String := []
+      let mut idx := 0
+      for fname in structFields do
+        if !(usedFieldIdxs.contains idx) then
+          out := out ++ [fname]
+        idx := idx + 1
+      return out
     declRows := declRows.push <| Json.mkObj [
       ("name", toJson name.toString),
+      ("display_name", toJson (displayDeclName name)),
+      ("is_private", toJson (isPrivateName name)),
       ("module", toJson mod),
       ("kind", toJson (kindOf info)),
+      ("role", toJson role),
+      ("type_key", toJson (typeKey info.type)),
       ("expr_nodes", toJson (sigNodes + valNodes)),
+      ("signature_expr_nodes", toJson sigNodes),
+      ("value_expr_nodes", toJson valNodes),
+      ("return_shape", toJson retShape),
+      ("return_arity", toJson retArity),
+      ("used_projections", toJson usedProj),
+      ("structure_fields", toJson structFields),
+      ("unused_structure_fields", toJson unusedFields),
       ("direct_dependencies", toJson (directSet.toList.mergeSort (· < ·))),
+      ("signature_dependencies", toJson (sigDepSet.toList.mergeSort (· < ·))),
+      ("value_dependencies", toJson (valDepSet.toList.mergeSort (· < ·))),
       ("reachable_from_targets", toJson reachedBy),
       ("is_dead", toJson reachedBy.isEmpty),
       ("start_line", toJson startLine),

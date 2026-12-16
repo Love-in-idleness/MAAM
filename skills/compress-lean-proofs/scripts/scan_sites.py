@@ -22,6 +22,7 @@ from _common import (
     strategy_hints_for_version,
     write_json,
 )
+from cone_analysis import analyze_local_cone
 from extract_shared import shared_candidates
 from local_rewrites import apply_all_local_patterns, compact_local
 from tree_shake import candidate_redundant_imports, dead_declarations_by_module
@@ -64,8 +65,9 @@ def scan_portfolio(
     declared_assumption_axioms: list[str] | None = None,
     declared_assumption_prefixes: list[str] | None = None,
     use_lake_env: bool = True,
+    auto_discover_targets: bool = False,
 ) -> dict:
-    """Compile and audit baseline sources, then summarize Tier 1–3 compression opportunities."""
+    """Compile and audit baseline sources, then summarize local cone & compression opportunities."""
     _, lean_info = resolve_lean(lean, project_root=project_root)
     lake_info = inspect_lake_project(project_root, lean_info=lean_info, use_lake_env=use_lake_env)
     bg_set = set(background_modules or [])
@@ -83,6 +85,7 @@ def scan_portfolio(
             declared_assumption_prefixes=declared_assumption_prefixes,
             inspect_sites=True,
             use_lake_env=use_lake_env,
+            auto_discover_targets=auto_discover_targets,
         )
         if verified["status"] != "verified":
             return {
@@ -174,6 +177,13 @@ def scan_portfolio(
             "declared_assumption_prefixes": declared_assumption_prefixes or [],
         }
 
+        cone = analyze_local_cone(
+            audit,
+            sources,
+            sites=verified.get("sites", {}),
+            protected_modules=bg_set,
+        )
+
         return {
             "schema_version": 1,
             "skill": SKILL_NAME,
@@ -185,12 +195,17 @@ def scan_portfolio(
             "axioms": audit["axioms"],
             "challenge": challenge,
             "diagnostics": verified.get("diagnostics", {}),
+            "cone_analysis": cone,
             "opportunities": {
                 "dead_declarations": dead_by_mod,
                 "redundant_imports": redundant_imports,
                 "local_have_rewrites": local_have_hits,
                 "local_tactic_patterns": local_pattern_hits,
                 "cross_target_shared_lemmas": shared_summary,
+                "unroll_inline_candidates": cone["unroll_inline_candidates"],
+                "weaken_interface_candidates": cone["weaken_interface_candidates"],
+                "bypass_bottleneck_candidates": cone["bypass_bottleneck_candidates"],
+                "intra_module_reroll_candidates": cone["intra_module_reroll_candidates"],
             },
             "strategy_hints": strategy_hints_for_version(lean_info, has_mathlib=has_mathlib),
         }

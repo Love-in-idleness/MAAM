@@ -16,6 +16,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import _common
 import compress_pipeline
+import cone_analysis
 import extract_shared
 import local_rewrites
 import pack_group_response
@@ -496,6 +497,81 @@ class SharedExtractionAndHandoffTests(unittest.TestCase):
         trimmed, removed = tree_shake.remove_import_line(import_src, "B")
         self.assertTrue(removed)
         self.assertNotIn("\n\n\n", trimmed)
+
+    def test_cone_analysis_roles_weaken_unroll_bypass_and_slice_md(self):
+        src = (
+            "def Carrier (n : Nat) : Nat := n\n"
+            "structure Box where\n  used : True\n  junk : True\n"
+            "theorem pair_thm : True ∧ True := ⟨trivial, trivial⟩\n"
+            "theorem iff_thm : True ↔ True := Iff.rfl\n"
+            "theorem wrap : True := pair_thm.1\n"
+            "theorem dead_one : True := trivial\n"
+            "theorem root_goal : Carrier 0 = 0 := rfl\n"
+        ).encode("utf-8")
+        audit = {
+            "targets": [{"name": "root_goal", "module": "M", "type_pretty": "Carrier 0 = 0", "signature_expr_nodes": 5, "proof_expr_nodes": 50}],
+            "declarations": [
+                {"name": "Carrier", "display_name": "Carrier", "module": "M", "kind": "definition", "role": "statement_pinned", "is_dead": False, "expr_nodes": 10, "signature_expr_nodes": 4, "value_expr_nodes": 6, "return_shape": "other", "used_projections": ["whole"], "structure_fields": [], "unused_structure_fields": [], "direct_dependencies": [], "start_line": 1, "end_line": 1},
+                {"name": "Box", "display_name": "Box", "module": "M", "kind": "inductive", "role": "open_intermediate", "is_dead": False, "expr_nodes": 12, "signature_expr_nodes": 12, "value_expr_nodes": 0, "return_shape": "other", "used_projections": ["whole"], "structure_fields": ["used", "junk"], "unused_structure_fields": ["junk"], "direct_dependencies": [], "start_line": 2, "end_line": 4},
+                {"name": "pair_thm", "display_name": "pair_thm", "module": "M", "kind": "theorem", "role": "open_intermediate", "is_dead": False, "expr_nodes": 160, "signature_expr_nodes": 10, "value_expr_nodes": 150, "return_shape": "and", "used_projections": ["left"], "structure_fields": [], "unused_structure_fields": [], "direct_dependencies": [], "start_line": 5, "end_line": 5},
+                {"name": "iff_thm", "display_name": "iff_thm", "module": "M", "kind": "theorem", "role": "open_intermediate", "is_dead": False, "expr_nodes": 40, "signature_expr_nodes": 8, "value_expr_nodes": 32, "return_shape": "iff", "used_projections": ["mp"], "structure_fields": [], "unused_structure_fields": [], "direct_dependencies": [], "start_line": 6, "end_line": 6},
+                {"name": "wrap", "display_name": "wrap", "module": "M", "kind": "theorem", "role": "open_intermediate", "is_dead": False, "expr_nodes": 80, "signature_expr_nodes": 5, "value_expr_nodes": 75, "return_shape": "other", "used_projections": ["whole"], "structure_fields": [], "unused_structure_fields": [], "direct_dependencies": ["pair_thm"], "start_line": 7, "end_line": 7},
+                {"name": "dead_one", "display_name": "dead_one", "module": "M", "kind": "theorem", "role": "dead", "is_dead": True, "expr_nodes": 15, "signature_expr_nodes": 5, "value_expr_nodes": 10, "return_shape": "other", "used_projections": [], "structure_fields": [], "unused_structure_fields": [], "direct_dependencies": [], "start_line": 8, "end_line": 8},
+                {"name": "root_goal", "display_name": "root_goal", "module": "M", "kind": "theorem", "role": "root_target", "is_dead": False, "expr_nodes": 55, "signature_expr_nodes": 5, "value_expr_nodes": 50, "return_shape": "other", "used_projections": [], "structure_fields": [], "unused_structure_fields": [], "direct_dependencies": ["Carrier", "Box", "wrap", "iff_thm"], "start_line": 9, "end_line": 9},
+            ],
+        }
+        cone = cone_analysis.analyze_local_cone(audit, {"M": src})
+        self.assertEqual(cone["summary"]["dead_count"], 1)
+        self.assertEqual(cone["summary"]["weaken_interface_count"], 3)
+        weaken_kinds = {w["weaken_kind"] for w in cone["weaken_interface_candidates"]}
+        self.assertEqual(
+            weaken_kinds,
+            {"drop_unused_right_conjunct", "weaken_iff_to_forward_implication", "prune_unused_structure_fields"},
+        )
+        bypass_names = [b["display_name"] for b in cone["bypass_bottleneck_candidates"]]
+        self.assertIn("wrap", bypass_names)
+        md = cone_analysis.render_unroll_slice_md(cone, {"M": src})
+        self.assertIn("Frozen Root Contract", md)
+        self.assertIn("drop_unused_right_conjunct", md)
+        self.assertIn("prune_unused_structure_fields", md)
+
+    def test_diff_refactor_ledger_and_guided_grind_helpers(self):
+        before_audit = {
+            "all_goals_preserved": True,
+            "axioms": {"clean_kernel_axioms": True},
+            "sources": [{"module": "M", "source_tokens": 100, "expr_nodes": 300}],
+            "declarations": [
+                {"name": "dead_h", "display_name": "dead_h", "module": "M", "kind": "theorem", "role": "dead", "is_dead": True, "type_key": "T1", "expr_nodes": 20, "value_expr_nodes": 10, "return_shape": "other", "structure_fields": [], "direct_dependencies": [], "start_line": 1, "end_line": 2},
+                {"name": "wrap_h", "display_name": "wrap_h", "module": "M", "kind": "theorem", "role": "open_intermediate", "is_dead": False, "type_key": "T2", "expr_nodes": 80, "value_expr_nodes": 60, "return_shape": "other", "structure_fields": [], "direct_dependencies": [], "start_line": 3, "end_line": 6},
+                {"name": "pair_h", "display_name": "pair_h", "module": "M", "kind": "theorem", "role": "open_intermediate", "is_dead": False, "type_key": "P_AND_Q", "expr_nodes": 90, "value_expr_nodes": 70, "return_shape": "and", "structure_fields": [], "direct_dependencies": [], "start_line": 7, "end_line": 10},
+                {"name": "goal", "display_name": "goal", "module": "M", "kind": "theorem", "role": "root_target", "is_dead": False, "type_key": "G", "expr_nodes": 110, "value_expr_nodes": 90, "return_shape": "other", "structure_fields": [], "direct_dependencies": ["wrap_h", "pair_h"], "start_line": 11, "end_line": 15},
+            ],
+        }
+        after_audit = {
+            "all_goals_preserved": True,
+            "axioms": {"clean_kernel_axioms": True},
+            "sources": [{"module": "M", "source_tokens": 45, "expr_nodes": 120}],
+            "declarations": [
+                {"name": "pair_h", "display_name": "pair_h", "module": "M", "kind": "theorem", "role": "open_intermediate", "is_dead": False, "type_key": "P_ONLY", "expr_nodes": 40, "value_expr_nodes": 30, "return_shape": "other", "structure_fields": [], "direct_dependencies": [], "start_line": 1, "end_line": 2},
+                {"name": "clean_helper", "display_name": "clean_helper", "module": "M", "kind": "theorem", "role": "open_intermediate", "is_dead": False, "type_key": "H", "expr_nodes": 30, "value_expr_nodes": 20, "return_shape": "other", "structure_fields": [], "direct_dependencies": [], "start_line": 3, "end_line": 4},
+                {"name": "goal", "display_name": "goal", "module": "M", "kind": "theorem", "role": "root_target", "is_dead": False, "type_key": "G", "expr_nodes": 50, "value_expr_nodes": 30, "return_shape": "other", "structure_fields": [], "direct_dependencies": ["pair_h", "clean_helper"], "start_line": 5, "end_line": 7},
+            ],
+        }
+        ledger = cone_analysis.diff_refactor_ledger(
+            before_audit,
+            after_audit,
+            {"M": b"import Unused\nimport Used\n-- before\n"},
+            {"M": b"import Used\n-- after\n"},
+            audited_modules=["M"],
+        )
+        self.assertEqual([d["name"] for d in ledger["deleted_dead_declarations"]], ["dead_h"])
+        self.assertEqual([d["name"] for d in ledger["inlined_or_bypassed_intermediates"]], ["wrap_h"])
+        self.assertEqual([d["name"] for d in ledger["weakened_or_retyped_intermediates"]], ["pair_h"])
+        self.assertEqual([d["name"] for d in ledger["introduced_helpers"]], ["clean_helper"])
+        self.assertEqual(ledger["dropped_imports"], {"M": ["Unused"]})
+
+        hdr = "theorem dist (htriangle : ∀ x y z, d x z ≤ d x y + d y z) (hsymm : ∀ x y, d x y = d y x) (h : 1 ≤ 2) :"
+        self.assertEqual(local_rewrites.extract_universal_hyp_binders(hdr), ["htriangle", "hsymm"])
 
 
 if __name__ == "__main__":

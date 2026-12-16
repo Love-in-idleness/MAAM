@@ -3,24 +3,27 @@
 Every candidate proof portfolio produced by `compress-lean-proofs` is untrusted
 until `lean/VerifyEquiv.lean` passes in a fresh compilation directory.
 
-## 1. Challenge-Solution Equivalence (Palomar Comparator Style)
+## 1. Frozen Root Contract vs. Open Intermediate Layer
 
-Before any rewrite runs, Tier 0 freezes `challenge.json` from the verified
-baseline:
+Stage 0 (`analyze` or `run`) freezes `challenge.json` from the verified baseline
+and classifies every declaration in `auditedModules` into one of four roles:
 
-- **Target names & kinds:** Every root target must remain a `theorem` with the
-  exact same fully qualified name.
-- **Signature equivalence:**
-  - `expectedTypeKey`: alpha-normalized kernel `Expr` representation of the
-    theorem's type (binder names and metadata stripped; constants, universe
-    levels, and structure preserved).
-  - `expectedLevelParams`: exact list of universe level parameters.
-  - `expectedConst` (optional): when targets wrap a frozen proposition constant
-    (such as `Submission.solve_d01 : Base.Goal`), `Meta.isDefEq` verifies
-    definitional equality to that constant.
-- **No weakening:** Changing hypotheses, generalizing/narrowing a root theorem
-  without preserving the original statement, or replacing a `theorem` with an
-  `axiom`/`def` causes immediate rejection.
+- **`root_target` (STRICTLY FROZEN):** Every root target $G$ must remain a
+  `theorem` with the exact same fully qualified name, normalized `expectedTypeKey`,
+  and `expectedLevelParams` (plus `Meta.isDefEq` against `expectedConst` when
+  provided).
+- **`statement_pinned` (INTERFACE FROZEN):** Audited declarations transitively
+  referenced by a root target's **type** (`info.type`). Their signatures must
+  remain compatible so root targets keep their exact `expectedTypeKey`.
+- **`open_intermediate` (100% OPEN):** Audited helper theorems, `def`s,
+  `abbrev`s, and `structure`s reached only through root target **proof bodies**.
+  They may be freely inlined/unrolled, weakened ($P \land Q \to P$,
+  $\leftrightarrow \to \to$, unused structure fields dropped), bypassed,
+  deleted, or re-encapsulated.
+- **`dead` (REMOVABLE):** Declarations unreachable from every root target.
+
+No root target may be weakened, generalized/narrowed in signature, or turned
+into an `axiom`/`def`.
 
 ## 2. Stratified Axiom Policy
 
@@ -35,16 +38,16 @@ and root targets and separates axioms into three ledgers:
    `Lean.sorryAx`, any undeclared custom `axiom`, or any `unsafe` dependency.
    Must be **empty** (`clean_kernel_axioms == true`) for verification to pass.
 
-## 3. Accounting Honesty & Failure Retention
+## 3. Accounting Honesty & Refactor Ledger
 
-- **Whole-helper charging:** Any newly introduced shared module (e.g.,
-  `CompressedShared.lean`) is included in `audited_modules` and charged once in
-  the compressed portfolio's metrics.
-- **Verified cross-target reuse:** A shared module is only credited as
-  cross-target reuse (`verified_shared_reused == true`) if the kernel dependency
-  graph confirms at least two distinct root targets reach declarations inside it.
+- **Whole-file / whole-helper charging:** Every audited module and any newly
+  introduced shared module is charged in total tokens, UTF-8 bytes, `zlib-9`,
+  `bzip2-9`, and kernel DAG `expr_nodes`.
+- **Kernel-backed refactor ledger:** `verify` emits `refactor-ledger.json`
+  comparing baseline and refactored kernel audits (`deleted_dead_declarations`,
+  `inlined_or_bypassed_intermediates`, `weakened_or_retyped_intermediates`,
+  `reproved_declarations`, `introduced_helpers`, and import diffs).
 - **No silent erasure:** Rejected candidates, timeouts, and inconclusive runs
   remain recorded under `attempts/` and in `compression-receipt.json`.
-- **No script-hash lockouts:** Tool versions are logged for provenance, but
-  upgrading compression scripts never invalidates prior artifacts—kernel
+- **No script-hash lockouts:** Tool versions are logged for provenance; kernel
   verification is the sole source of soundness truth.

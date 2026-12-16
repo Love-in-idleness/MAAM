@@ -18,7 +18,7 @@ import subprocess
 import zlib
 
 SKILL_NAME = "compress-lean-proofs"
-SKILL_VERSION = "0.2.0"
+SKILL_VERSION = "0.3.0"
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 LEAN_DIR = SKILL_ROOT / "lean"
 VERIFY_EQUIV = LEAN_DIR / "VerifyEquiv.lean"

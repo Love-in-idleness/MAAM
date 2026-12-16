@@ -1,139 +1,183 @@
 ---
 name: compress-lean-proofs
 description: >-
-  Compress, refactor, tree-shake, and deduplicate Lean 4 proofs into shorter,
-  modular, or faster-compiling verified proof portfolios while strictly preserving
-  original theorem signatures and axiom policies. Use for standalone Lean 4 / Lake
-  proof compression, cross-module shared-lemma extraction, grouped precompression
-  worker responses, or producing read-only compressed artifacts for downstream
-  MAAM evaluation.
+  Compress and semantically refactor Lean 4 proofs using a local
+  Unroll -> Simplify/Weaken/Bypass -> Re-encapsulate workflow inspired by
+  large-scale formal proof compression (grh-lean). Fixes only the final target
+  theorem contract and axiom policy while opening all local intermediate lemmas,
+  definitions, and structures to kernel-guided unrolling, interface weakening,
+  bottleneck bypassing, clean re-encapsulation, and strict Lean kernel
+  verification. Zero dependency on maam.
 ---
 
-# Compress Lean 4 Proofs
+# Compress Lean 4 Proofs (Local Unroll → Simplify → Re-encapsulate)
 
-Transform existing verified Lean 4 proofs into cleaner, smaller, or faster-compiling
-verified proof portfolios. Keep proof transformation completely separate from
-downstream mathematical-value or metric evaluation.
+Transform verified Lean 4 proofs into cleaner, dramatically shorter, or
+faster-compiling verified proofs by **fixing only the final target contract $G$**
+and **opening the entire local intermediate layer** to structural refactoring.
 
-## Core Invariants
+> **Current Scope:** Local compression (single module or local dependency cone).
+> Repository-wide multi-paper global orchestration is intentionally deferred;
+> every step below works cleanly on a single Lean 4 / Lake module with zero
+> dependency on `maam`.
 
-1. **Fixed contract:** Original root theorem signatures, universe parameters, and
-   axiom policies (`propext`, `Classical.choice`, `Quot.sound`, plus any explicitly
-   declared assumption axioms) must remain unchanged. Reject `sorryAx`, `unsafe`,
-   or undeclared axioms.
-2. **Open intermediate structure:** Dead declarations, redundant imports, local
-   `have` steps, tactic scripts, and cross-module helper decompositions may change
-   freely as long as every root target passes `lean/VerifyEquiv.lean`.
-3. **Never overwrite originals silently:** Write all candidates, logs, receipts,
-   and verified compressed outputs into a new working directory. Keep rejected
-   and inconclusive attempts visible.
-4. **Separate compression from evaluation:** Report verified proof changes and
-   basic size/time observations only; do not claim global minimality, causal
-   attribution, or general mathematical value. Hand off read-only artifacts to
-   MAAM (`maam precompression` or `maam external-reuse`) when formal metric
-   evaluation is needed.
+## Core Principle: Fix $G$, Open Everything Intermediate
+
+Do **not** treat proof compression as regex code-golf on locked helper lemmas.
+Lean's kernel partitions every audited module into four roles relative to your
+chosen final target theorem(s) $G$:
+
+1. **`root_target` (FROZEN):** The final theorem(s) $G$ you must deliver. Their
+   exact normalized `type_key`, universe parameters, and axiom policy are locked
+   in `challenge.json`.
+2. **`statement_pinned` (INTERFACE FROZEN):** Audited definitions/structures
+   referenced transitively by $G$'s **statement** (`info.type`). Keep their
+   signatures/semantics intact so $G$'s type stays identical.
+3. **`open_intermediate` (100% OPEN):** Audited helper theorems, `def`s,
+   `abbrev`s, and `structure`s reached only through $G$'s **proof body** (not
+   its statement). You may **inline/unroll, weaken ($P \land Q \to P$,
+   $\leftrightarrow \to \to$, prune unused structure fields), bypass with
+   Mathlib or a shorter argument, delete, or re-encapsulate** them freely.
+4. **`dead` (DELETE IMMEDIATELY):** Declarations unreachable from $G$.
 
 Read [invariants.md](references/invariants.md) for the full Challenge-Solution
-equivalence rules and anti-cheat checklist.
+contract and anti-cheat rules.
 
-## Optimization Modes
+## Delivery Editions
 
-Choose an explicit optimization objective before running:
+Pick an explicit target edition before refactoring:
 
-- **`compact` (default):** Minimize total charged source tokens, UTF-8 bytes, and
-  kernel expression nodes.
-- **`modular`:** Prefer verified cross-target shared helper lemmas (actually
-  reached by at least two targets) with clean signatures without bloating total
-  tokens beyond baseline.
-- **`fast`:** Prioritize compilation speed, minimal imports, and locked-down
-  `simp only [...]` over heavy search tactics.
+- **`readable`:** Clear mathematical structure, meaningful shared local lemmas,
+  concise proofs without opaque tactic golf (`--edition readable` disables
+  automated `by grind` collapse).
+- **`compact` (default):** Minimal total source tokens, UTF-8 bytes, compressed
+  bytes, and kernel DAG nodes—aggressively inline thin wrappers and allow
+  verified `by grind` / `by grind [h...]` collapse.
+- **`fast`:** Minimize `compile_seconds`, trim imports, avoid heavy search
+  tactics, and pin `simp only [...]`.
 
-## Workflow (Tier 0 -> Tier 4)
+## 4-Stage Local Workflow
 
-### Tier 0 & Tier 1-2: Automated Scan and Symbolic Compression
+### Stage 0: Freeze Root Contract $G$ & Diagnose Local Cone (`analyze`)
 
-Run the standalone pipeline first (zero external Python dependencies, zero
-`maam` imports):
+Specify **only the final target theorem(s) $G$** whenever possible so every
+intermediate lemma and helper definition stays `open_intermediate` (use
+`--auto-targets` only if every public theorem in the module is genuinely part of
+an external public API that cannot change):
 
 ```bash
-python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py scan \
+python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py analyze \
   --project-dir /path/to/project \
-  --module ModA --module ModB \
-  --background-module Base \
-  --target ModA.thm1 --target ModB.thm2 \
-  --output /tmp/scan.json
-
-python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py run \
-  --project-dir /path/to/project \
-  --module ModA --module ModB \
-  --background-module Base \
-  --target ModA.thm1 --target ModB.thm2 \
-  --mode compact \
-  --workdir /tmp/compressed-run
+  --module MyPkg.MyModule \
+  --target MyPkg.final_main_theorem \
+  --workdir /tmp/compress-analyze
 ```
 
-The automated run automatically detects Lake projects (`lakefile.toml`/`lakefile.lean`, custom `srcDir`, `lake-manifest.json` path dependencies, `lean-toolchain`, and cached `lake env printenv LEAN_PATH`, opt-out via `--no-lake-env`) and executes in order:
-1. **Tier 0 (Challenge freeze):** Compiles baseline in isolation and writes
-   `challenge.json` with exact normalized `type_key`, `level_params`, and axioms.
-2. **Tier 1A (Tree-shaking):** Deletes kernel-unreachable internal declarations.
-3. **Tier 1B (Import minimization):** Drops unreferenced non-background imports.
-4. **Tier 1C (Local symbolic cleanup):** Removes dead `have` bindings, folds
-   verbose `have` terms (`compact_local`), and applies safe local patterns
-   (`simpa`, single-`exact` unwrap, consecutive `intro` merge).
-5. **Tier 2A–2B (Cross-module shared lemmas & concrete `exact?` reproof):**
-   Clusters alpha-equivalent outer `have` bindings via `lean/RefactorSites.lean`,
-   extracts shared helper lemmas, prunes newly-dead upstream local bindings,
-   requires kernel-verified reachability from at least two distinct targets, and
-   materializes concrete `Try this:` terms.
-6. **Tier 2C (Lean >= 4.22 `grind` proof collapse):** Automatically tries
-   kernel-verified `:= by grind` on verbose targets and long live `have` sites
-   (when Lean >= 4.22.0 and `--mode` is not `fast`; opt-out via `--no-grind`),
-   pruning any shared helper left unused after collapse.
+`analyze` automatically detects Lake projects (`lakefile.toml`/`lakefile.lean`,
+`srcDir`, `lake-manifest.json`, `lean-toolchain`, cached `lake env printenv LEAN_PATH`),
+compiles in isolation, and writes four key files into `--workdir`:
+- `challenge.json` — frozen root contract ($G$'s kernel `type_key`, `level_params`, axioms).
+- `baseline-audit.json` & `baseline/` — exact pre-refactoring kernel inventory and source snapshot.
+- `cone-analysis.json` — machine-readable hotspots:
+  - `dead_branch_candidates`: unreachable declarations;
+  - `weaken_interface_candidates`: `And` lemmas where only `.1` or `.2` is projected, `Iff` lemmas where only `.mp` or `.mpr` is used, and `structure`s with unused fields;
+  - `unroll_inline_candidates`: single-caller (`in_degree == 1`) or thin-wrapper `open_intermediate` lemmas and `def`s;
+  - `bypass_bottleneck_candidates`: narrow-signature `open_intermediate` nodes carrying large exclusive subtrees (prime targets for Mathlib substitution or shorter direct proofs);
+  - `shared_core_keepers` & `intra_module_reroll_candidates`: genuinely reused multi-caller cores and repeated local `have` clusters.
+- `slice.md` — compact Agent briefing showing the frozen contract, role table, and side-by-side callee/caller source snippets for each hotspot.
 
-### Tier 3: Version-Aware Agent Refactoring (Optional Deep Pass)
+### Stage 1: Agent-Led Local Unroll → Simplify / Weaken / Bypass → Re-encapsulate
 
-Inspect `compression-receipt.json` (`diagnostics`, `attempts`, `next_step_hints`)
-and read [strategies.md](references/strategies.md) before editing proofs further:
+Copy `workdir/baseline/` to a scratch directory (never overwrite originals
+blindly), read `workdir/slice.md` and [strategies.md](references/strategies.md),
+and refactor semantically across local declaration boundaries:
 
-- Filter strategies by the detected Lean version (for example, use `grind` only
-  on Lean >= 4.22; use `simp? -> simp only`, `omega`, `ring`, `aesop?`, or
-  `lake exe shake` only when Mathlib is present).
-- If `lean-lsp-mcp` is available in your environment, use live LSP goal and
-  diagnostic feedback to iterate quickly on a scratch copy of `compressed/`.
-- For multi-file redundant libraries, prefer unrolling narrow intermediate
-  wrappers, simplifying across module boundaries, and re-packaging shared lemmas.
-- After any manual or agent edit, gate the result against the frozen Challenge
-  file:
+1. **Prune Dead Branches:** Delete every `dead` declaration outside $G$'s cone.
+2. **Unroll & Inline (`unroll_inline_candidates`):** Inline single-caller
+   intermediate lemmas and thin `def` wrappers into their sole caller so you can
+   see the full derivation at once and eliminate redundant conversions/packaging.
+3. **Weaken Over-Strong Interfaces (`weaken_interface_candidates`):**
+   - If an `open_intermediate` theorem proves $P \land Q$ and the cone only uses
+     `.1`, weaken it directly to $P$ (or inline $P$).
+   - If an `open_intermediate` theorem proves $P \leftrightarrow Q$ and the cone
+     only uses `.mp`, weaken it to $P \to Q$.
+   - If an `open_intermediate` `structure` has unused fields, drop those fields
+     or eliminate the intermediate `structure` completely.
+4. **Bypass Heavy Bottlenecks (`bypass_bottleneck_candidates`):** Look at nodes
+   with high `exclusive_expr_nodes` / `exclusive_lines` behind a narrow
+   signature—check whether Mathlib already provides the statement directly, or
+   whether a shorter direct mathematical argument bypasses the entire exclusive
+   subtree.
+5. **Re-encapsulate Genuine Shared Math:** After unrolling and simplifying,
+   factor out only helpers that are genuinely reused (`in_degree >= 2`) or keep
+   the `readable` edition clean and modular. Keep lines `<= 100` characters for
+   Mathlib / `formal-papers` style compliance.
+
+### Stage 2: Mechanical Cleanup Pre/Post-Pass (`run`, Optional)
+
+Use `run` as a fast mechanical pre-pass (before manual/Agent refactoring) or
+post-pass (to polish an Agent-refactored scratch copy):
+
+```bash
+python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py run \
+  --project-dir /path/to/project \
+  --module MyPkg.MyModule \
+  --target MyPkg.final_main_theorem \
+  --edition compact \
+  --workdir /tmp/compress-postpass
+```
+
+The mechanical pass automatically runs (all kernel-gated):
+- Dead declaration pruning & per-import redundancy elimination;
+- Comment-safe, 100-col-wrapped local `have` compaction and deterministic tactic patterns;
+- Intra-module repeated `have` shared helper extraction (`tier2-local-shared`) and cross-module shared extraction when multiple single-target modules are supplied;
+- (`compact` edition on Lean `>= 4.22`) `by grind` and hypothesis-guided `by grind [h...]` proof collapse.
+
+### Stage 3: Kernel Gate & Structural Refactor Ledger (`verify`)
+
+Always gate the final refactored scratch directory against the frozen
+`challenge.json` from Stage 0:
 
 ```bash
 python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py verify \
-  --challenge /tmp/compressed-run/challenge.json \
+  --challenge /tmp/compress-analyze/challenge.json \
+  --project-dir /path/to/project \
   --source-dir /tmp/edited-copy \
-  --workdir /tmp/verify-edited
+  --workdir /tmp/compress-verify
 ```
 
-Only accept an edited portfolio when `verify` exits `0` (`status == "verified"`),
-`all_goals_preserved == true`, and `clean_kernel_axioms == true`.
+`verify` checks exact root goal preservation + stratified axiom purity via
+`lean/VerifyEquiv.lean` and automatically writes **`refactor-ledger.json`**
+recording:
+- `deleted_dead_declarations` & `inlined_or_bypassed_intermediates`;
+- `weakened_or_retyped_intermediates` (changed intermediate signatures);
+- `reproved_declarations` & newly `introduced_helpers` (with caller counts);
+- `dropped_imports` / `added_imports` and exact deltas in tokens, UTF-8 bytes,
+  `zlib-9`, `bzip2-9`, and kernel DAG `expr_nodes`.
 
-### Tier 4: Read-Only Handoff to Evaluation Pipelines
+Only accept the result when `verify` exits `0` (`status == "verified"`,
+`all_goals_preserved == true`, `clean_kernel_axioms == true`). If the target
+repository uses strict Lake lint flags (e.g. `warningAsError = true`), also
+confirm `lake build <Module>` passes cleanly.
 
-Export verified before/after routes as a frozen `study.json` for downstream
-MAAM portfolio accounting (`python -m maam precompression --study ...`):
+### Stage 4: Read-Only Handoff to Evaluation Pipelines (`export-study`, Optional)
+
+When feeding verified before/after routes to downstream MAAM accounting
+(`python -m maam precompression --study ...`):
 
 ```bash
 python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py export-study \
-  --receipt /tmp/compressed-run/compression-receipt.json \
+  --receipt /tmp/compress-postpass/compression-receipt.json \
   --output-dir /tmp/maam-study-handoff
 ```
 
-See [handoff-schema.md](references/handoff-schema.md) for output schemas and
-integration with `maam external-reuse`.
+See [handoff-schema.md](references/handoff-schema.md) for output schemas.
 
 ## Grouped Worker Mode (Isolated Request)
 
 If given a single grouped `request.json` from an external controller, read only
-that request and this skill. Construct shared local helpers and one proof term
-per requested target, then package the response without running Lean:
+that request and this skill, construct local helpers and proof terms, and
+package the response without invoking Lean:
 
 ```bash
 python3 /path/to/compress-lean-proofs/scripts/pack_group_response.py \

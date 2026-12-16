@@ -8,16 +8,16 @@
 
 ## 双管道架构
 
-1. **管道一：证明压缩生产管线（`skills/compress-lean-proofs/`）**
+1. **管道一：局部语义证明压缩与重构管线（`skills/compress-lean-proofs/`，v0.3.0）**
    - 接收已有已核验的 Lean 4 证明（通用 `.lean` 文件、外部 Lake 仓库、MAAM 套件归档，或隔离的成组 Worker 请求）。
-   - 以独立内核核验器 `lean/VerifyEquiv.lean` 执行 Challenge-Solution 等价门禁（固定归一化定理签名、宇宙层级参数与三类分层公理），不再使用阻碍迭代的 Python 源码自校验锁。
-   - 自动探测 Lake 工程环境（识别 `lakefile.toml`/`lakefile.lean`、自定义 `srcDir`、`lake-manifest.json` 路径依赖、`lean-toolchain` 及缓存式 `lake env printenv LEAN_PATH`，可用 `--no-lake-env` 关闭）。
-   - 按四层可组合流程推进：
-     - **Tier 0（基线冻结）**：隔离编译基线并冻结 `challenge.json`。
-     - **Tier 1（零 LLM 符号清洗）**：基于内核真实可达图的死声明裁剪（Tree-Shaking）、冗余 `import` 收敛、Lean 原生 `unusedVariables`/`unusedTactic` 诊断提取、死 `have` 删除、`compact_local` 与确定性局部策略模式（`simpa`、单行 `by exact` 脱壳、连续 `intro` 合并）。
-     - **Tier 2（跨模块共享引理抽取 + Lean 4.22+ `grind` 自动收敛）**：借助 `lean/RefactorSites.lean` 聚类 alpha-等价外层 `have`，抽取共享辅助模块、剪除失活前置绑定、强制核验至少被两个不同目标可达并固化 `exact?` 的 `Try this:` 项；在 Lean >= 4.22.0 上自动对冗长目标与长 `have` 块尝试内核核验的 `by grind` 收敛（可用 `--no-grind` 关闭）。
-     - **Tier 3（版本感知 Agent 深度重构）**：按 Lean 版本过滤策略库（如 Lean >= 4.22 可用 `grind`），支持 `compact` / `modular` / `fast` 三种目标模式及可选 `lean-lsp-mcp` 实时反馈，改完后一律通过 `compress_pipeline.py verify` 门禁。
-     - **Tier 4（单向只读交接）**：输出 `compression-receipt.json`、核验后的 `compressed/` 源码，以及可供下游直接消费的 `study.json`。
+   - 采用受大规模形式化证明压缩（`grh-lean`）启发的**局部 `Unroll → Simplify / Weaken / Bypass → Re-encapsulate` 工作流**：仅冻结最终目标定理（`root_target`）、目标签名可达声明（`statement_pinned`）与公理基线，放开局部依赖锥内所有中间引理、定义与结构体（`open_intermediate`），支持展开、接口弱化、瓶颈绕过与干净再封装。
+   - 以独立内核核验器 `lean/VerifyEquiv.lean` 执行 Challenge-Solution 等价门禁（固定归一化定理签名、宇宙层级参数、三类分层公理、四类角色切分以及内核级 `And`/`Iff`/`structure` 投影使用分析），不再使用阻碍迭代的 Python 源码自校验锁。
+   - 自动探测 Lake 工程环境（识别 `lakefile.toml`/`lakefile.lean`、自定义 `srcDir`、`lake-manifest.json` 路径依赖、`lean-toolchain` 及缓存式 `lake env printenv LEAN_PATH`，可用 `--no-lake-env` 关闭），并支持 `--auto-targets` 自动锁定被审计模块的全部公开具名定理。
+   - 按四阶段局部闭环推进：
+     - **阶段 0（`analyze`）— 冻结契约与绘制局部依赖锥**：运行 `VerifyEquiv.lean` 与 `cone_analysis.py` 冻结 `challenge.json`，输出四类角色归属（`root_target` / `statement_pinned` / `open_intermediate` / `dead`）、单调用者展开候选、过强 `And`/`Iff`/`structure` 接口弱化候选、独占子树瓶颈热点、模块内重复 `have` 簇，以及可直接交由 Agent 阅读的 `slice.md`。
+     - **阶段 1（`run` Tier 1）— 零 LLM 确定性符号清理**：基于内核真实可达图的死声明裁剪（Tree-Shaking）、冗余 `import` 收敛、Lean 原生 `unusedVariables`/`unusedTactic` 诊断提取、死 `have` 删除、`compact_local` 与安全局部策略模式（`simpa`、单行 `by exact` 脱壳、连续 `intro` 合并）。
+     - **阶段 2（`run` Tier 2 + Agent 语义重构）— 展开、弱化、绕过与再封装**：结合 `cone-analysis.json` 与 `slice.md` 展开脆弱局部辅助引理、弱化冗余中间接口、用标准库或 Mathlib 结论绕过手写长证明，并对确实被多处复用（`in_degree >= 2`）的共享推理通过模块内或跨模块抽取（`lean/RefactorSites.lean`）重新封装。支持 `--edition readable`（默认，不启用不透明 `by grind` 压缩）、`--edition compact`（在 Lean >= 4.22 上启用 `by grind` 与假设引导 `by grind [h...]`）与 `--edition fast`。
+     - **阶段 3（`verify` + `export-study`）— 内核门禁、重构账本与只读交接**：对照 `challenge.json` 重新核验改动，自动生成内核驱动的 `refactor-ledger.json`（死声明删除、中间引理绕过/弱化、新增共享辅助及其调用者列表、丢弃导入以及词元/字节/`zlib-9`/`bzip2-9`/DAG 差值），并单向输出只读 `compression-receipt.json` 与 `study.json`。
 2. **管道二：指标评价与整包核算管线（`python -m maam`）**
    - 通过 `maam precompression --study ...` 或 `maam external-reuse` 只读消费压缩产物，评价器不耦合任何证明压缩策略。
 
@@ -28,18 +28,20 @@
 ### 通用 Lean 4 / Lake 工程
 
 ```bash
-python3 skills/compress-lean-proofs/scripts/compress_pipeline.py scan \
-  --project-dir /path/to/project \
-  --module ProofA --module ProofB \
-  --background-module Base \
-  --target thm_a --target thm_b
-
-python3 skills/compress-lean-proofs/scripts/compress_pipeline.py run \
+# 1. 冻结契约并生成局部依赖锥热点（cone-analysis.json + slice.md）
+python3 skills/compress-lean-proofs/scripts/compress_pipeline.py analyze \
   --project-dir /path/to/project \
   --module ProofA --module ProofB \
   --background-module Base \
   --target thm_a --target thm_b \
-  --mode compact \
+  --workdir /tmp/cone-analysis
+
+# 或通过 --auto-targets 自动锁定模块内全部公开具名定理
+python3 skills/compress-lean-proofs/scripts/compress_pipeline.py run \
+  --project-dir /path/to/project \
+  --module ProofA \
+  --auto-targets \
+  --edition readable \
   --workdir /tmp/compressed-out
 ```
 
@@ -47,7 +49,8 @@ python3 skills/compress-lean-proofs/scripts/compress_pipeline.py run \
 
 ```bash
 python3 skills/compress-lean-proofs/scripts/compress_pipeline.py verify \
-  --challenge /tmp/compressed-out/challenge.json \
+  --challenge /tmp/cone-analysis/challenge.json \
+  --project-dir /path/to/project \
   --source-dir /tmp/edited-sources \
   --workdir /tmp/verify-edited
 

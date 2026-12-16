@@ -1,0 +1,703 @@
+"""Local dependency-cone analysis, unroll slice generation, and refactor ledger.
+
+Implements the local Anthropic/Sernau proof-compression primitives:
+  1. Partition audited declarations into frozen contract (`root_target`,
+     `statement_pinned`) vs. open refactoring surface (`open_intermediate`, `dead`).
+  2. Surface concrete Unroll/Inline, Weaken-Interface (P ∧ Q -> P, ↔ -> →,
+     unused structure fields), Bypass-Bottleneck (high exclusive-cone cost behind
+     narrow signatures), and local Re-encapsulation hotspots.
+  3. Render a compact cross-boundary `slice.md` workspace for Agent refactoring.
+  4. Compute a kernel-backed `refactor-ledger` comparing baseline vs. refactored code.
+
+Zero dependency on `maam`; pure Python standard library.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from pathlib import Path
+
+from _common import measure_payload, scan_imports
+
+_AUX_SUFFIXES = (
+    ".mk",
+    ".rec",
+    ".recOn",
+    ".casesOn",
+    ".brecOn",
+    ".below",
+    ".ibelow",
+    ".binductionOn",
+    ".noConfusion",
+    ".noConfusionType",
+    ".ctorIdx",
+    ".sizeOf_spec",
+    ".inj",
+    ".injEq",
+)
+
+
+def _is_aux_decl(decl: dict, structure_field_full_names: set[str]) -> bool:
+    name = decl["name"]
+    disp = decl.get("display_name", name)
+    if "._" in name or name.endswith(_AUX_SUFFIXES) or disp.endswith(_AUX_SUFFIXES):
+        return True
+    if name in structure_field_full_names or disp in structure_field_full_names:
+        return True
+    # Compiler equation lemmas like Foo.bar.eq_1 have no source range.
+    if decl.get("start_line") is None and decl.get("kind") in {"theorem", "definition"}:
+        if any(seg.startswith(("eq_", "match_", "proof_")) for seg in disp.split(".")):
+            return True
+    return False
+
+
+def _decl_lines(decl: dict) -> int:
+    start, end = decl.get("start_line"), decl.get("end_line")
+    if isinstance(start, int) and isinstance(end, int) and end >= start >= 1:
+        return end - start + 1
+    return 0
+
+
+def _snippet(sources: dict[str, bytes], mod: str, start_line: int | None, end_line: int | None, *, max_lines: int = 45) -> str:
+    blob = sources.get(mod)
+    if blob is None or not isinstance(start_line, int) or not isinstance(end_line, int):
+        return ""
+    lines = blob.decode("utf-8", errors="replace").splitlines()
+    s = max(1, start_line)
+    e = min(len(lines), end_line)
+    if s > e:
+        return ""
+    chunk = lines[s - 1 : e]
+    if len(chunk) > max_lines:
+        half = max_lines // 2
+        chunk = [*chunk[:half], f"  -- ... ({len(chunk) - max_lines} lines omitted) ...", *chunk[-(max_lines - half) :]]
+    return "\n".join(f"{s + idx:4d} | {ln}" if idx < max_lines // 2 or len(lines[s - 1 : e]) <= max_lines else ln for idx, ln in enumerate(chunk))
+
+
+def analyze_local_cone(
+    audit: dict,
+    sources: dict[str, bytes],
+    *,
+    sites: dict[str, list[dict]] | None = None,
+    protected_modules: set[str] | None = None,
+    max_hotspots: int = 20,
+) -> dict:
+    """Analyze the audited local cone to surface Unroll, Weaken, Bypass, and Re-roll hotspots."""
+    protected_modules = protected_modules or set()
+    all_decls = audit.get("declarations", [])
+    decl_by_name = {d["name"]: d for d in all_decls}
+
+    # Collect structure projection full names so they are grouped under their parent structure.
+    struct_field_full: set[str] = set()
+    for d in all_decls:
+        for fname in d.get("structure_fields", ()):
+            struct_field_full.add(f"{d['name']}.{fname}")
+            struct_field_full.add(f"{d.get('display_name', d['name'])}.{fname}")
+
+    user_decls = [d for d in all_decls if not _is_aux_decl(d, struct_field_full)]
+    user_names = {d["name"] for d in user_decls}
+
+    # Build direct audited-user dependency graph.
+    # For auxiliary projections (e.g. Overbuilt.needed), attribute caller edges to the parent structure too.
+    aux_to_parent: dict[str, str] = {}
+    for d in all_decls:
+        if d.get("structure_fields"):
+            for fname in d["structure_fields"]:
+                aux_to_parent[f"{d['name']}.{fname}"] = d["name"]
+            aux_to_parent[f"{d['name']}.mk"] = d["name"]
+
+    direct_deps: dict[str, set[str]] = {n: set() for n in user_names}
+    callers: dict[str, set[str]] = {n: set() for n in user_names}
+    for d in user_decls:
+        u = d["name"]
+        for dep in d.get("direct_dependencies", ()):
+            mapped = aux_to_parent.get(dep, dep)
+            if mapped in user_names and mapped != u:
+                direct_deps[u].add(mapped)
+                callers[mapped].add(u)
+
+    # Role summary
+    role_counts: dict[str, int] = defaultdict(int)
+    role_lines: dict[str, int] = defaultdict(int)
+    role_expr: dict[str, int] = defaultdict(int)
+    for d in user_decls:
+        role = d.get("role") or ("dead" if d.get("is_dead") else "open_intermediate")
+        role_counts[role] += 1
+        role_lines[role] += _decl_lines(d)
+        role_expr[role] += int(d.get("expr_nodes", 0))
+
+    root_names = [d["name"] for d in user_decls if d.get("role") == "root_target"]
+
+    def _reachable_without(excluded: str | None = None) -> set[str]:
+        seen: set[str] = set()
+        stack = [r for r in root_names if r != excluded]
+        while stack:
+            cur = stack.pop()
+            if cur in seen or cur == excluded:
+                continue
+            seen.add(cur)
+            for dep in direct_deps.get(cur, ()):
+                if dep != excluded and dep not in seen:
+                    stack.append(dep)
+        return seen
+
+    base_live = _reachable_without(None)
+
+    dead_candidates: list[dict] = []
+    unroll_candidates: list[dict] = []
+    weaken_candidates: list[dict] = []
+    bypass_candidates: list[dict] = []
+    shared_keepers: list[dict] = []
+
+    for d in user_decls:
+        name = d["name"]
+        mod = d["module"]
+        role = d.get("role") or ("dead" if d.get("is_dead") else "open_intermediate")
+        lines = _decl_lines(d)
+        expr_nodes = int(d.get("expr_nodes", 0))
+        sig_nodes = int(d.get("signature_expr_nodes", 0))
+        val_nodes = int(d.get("value_expr_nodes", 0))
+        live_callers = sorted(c for c in callers[name] if c in base_live)
+
+        if role == "dead":
+            if mod not in protected_modules:
+                dead_candidates.append(
+                    {
+                        "name": name,
+                        "display_name": d.get("display_name", name),
+                        "module": mod,
+                        "kind": d["kind"],
+                        "lines": lines,
+                        "start_line": d.get("start_line"),
+                        "end_line": d.get("end_line"),
+                        "expr_nodes": expr_nodes,
+                    }
+                )
+            continue
+
+        if role != "open_intermediate" or mod in protected_modules:
+            continue
+
+        # 1. Unroll / Inline hotspots: single caller OR thin wrapper (<= 2 callers, small body)
+        if len(live_callers) == 1 or (len(live_callers) <= 2 and val_nodes <= 120 and lines <= 12):
+            reason = "single_caller_unroll" if len(live_callers) == 1 else "thin_wrapper_inline"
+            caller_rows = []
+            for cname in live_callers:
+                cd = decl_by_name.get(cname, {})
+                caller_rows.append(
+                    {
+                        "name": cname,
+                        "display_name": cd.get("display_name", cname),
+                        "module": cd.get("module"),
+                        "start_line": cd.get("start_line"),
+                        "end_line": cd.get("end_line"),
+                    }
+                )
+            unroll_candidates.append(
+                {
+                    "name": name,
+                    "display_name": d.get("display_name", name),
+                    "module": mod,
+                    "kind": d["kind"],
+                    "reason": reason,
+                    "in_degree": len(live_callers),
+                    "lines": lines,
+                    "start_line": d.get("start_line"),
+                    "end_line": d.get("end_line"),
+                    "expr_nodes": expr_nodes,
+                    "value_expr_nodes": val_nodes,
+                    "callers": caller_rows,
+                }
+            )
+
+        # 2. Weaken-interface hotspots (Prop. 1: I = P ∧ Q -> P; ↔ -> →; unused structure fields)
+        ret_shape = d.get("return_shape", "other")
+        used_proj = set(d.get("used_projections", ()))
+        if ret_shape == "and" and used_proj and "whole" not in used_proj:
+            if used_proj <= {"left"}:
+                weaken_candidates.append(
+                    {
+                        "name": name,
+                        "display_name": d.get("display_name", name),
+                        "module": mod,
+                        "kind": d["kind"],
+                        "weaken_kind": "drop_unused_right_conjunct",
+                        "used_projections": sorted(used_proj),
+                        "lines": lines,
+                        "start_line": d.get("start_line"),
+                        "end_line": d.get("end_line"),
+                        "expr_nodes": expr_nodes,
+                        "suggestion": "Only `.1`/`And.left` is used in the local cone; drop the right conjunct.",
+                    }
+                )
+            elif used_proj <= {"right"}:
+                weaken_candidates.append(
+                    {
+                        "name": name,
+                        "display_name": d.get("display_name", name),
+                        "module": mod,
+                        "kind": d["kind"],
+                        "weaken_kind": "drop_unused_left_conjunct",
+                        "used_projections": sorted(used_proj),
+                        "lines": lines,
+                        "start_line": d.get("start_line"),
+                        "end_line": d.get("end_line"),
+                        "expr_nodes": expr_nodes,
+                        "suggestion": "Only `.2`/`And.right` is used in the local cone; drop the left conjunct.",
+                    }
+                )
+        elif ret_shape == "iff" and used_proj and "whole" not in used_proj:
+            if used_proj <= {"mp"}:
+                weaken_candidates.append(
+                    {
+                        "name": name,
+                        "display_name": d.get("display_name", name),
+                        "module": mod,
+                        "kind": d["kind"],
+                        "weaken_kind": "weaken_iff_to_forward_implication",
+                        "used_projections": sorted(used_proj),
+                        "lines": lines,
+                        "start_line": d.get("start_line"),
+                        "end_line": d.get("end_line"),
+                        "expr_nodes": expr_nodes,
+                        "suggestion": "Only `.mp` is used in the local cone; weaken `↔` to `→`.",
+                    }
+                )
+            elif used_proj <= {"mpr"}:
+                weaken_candidates.append(
+                    {
+                        "name": name,
+                        "display_name": d.get("display_name", name),
+                        "module": mod,
+                        "kind": d["kind"],
+                        "weaken_kind": "weaken_iff_to_backward_implication",
+                        "used_projections": sorted(used_proj),
+                        "lines": lines,
+                        "start_line": d.get("start_line"),
+                        "end_line": d.get("end_line"),
+                        "expr_nodes": expr_nodes,
+                        "suggestion": "Only `.mpr` is used in the local cone; weaken `↔` to reverse `→`.",
+                    }
+                )
+
+        unused_fields = d.get("unused_structure_fields") or []
+        if unused_fields:
+            weaken_candidates.append(
+                {
+                    "name": name,
+                    "display_name": d.get("display_name", name),
+                    "module": mod,
+                    "kind": d["kind"],
+                    "weaken_kind": "prune_unused_structure_fields",
+                    "all_fields": d.get("structure_fields", []),
+                    "unused_fields": unused_fields,
+                    "lines": lines,
+                    "start_line": d.get("start_line"),
+                    "end_line": d.get("end_line"),
+                    "expr_nodes": expr_nodes,
+                    "suggestion": f"Structure fields {unused_fields} are never projected in the local cone; prune or inline the structure.",
+                }
+            )
+
+        # 3. Bypass / Heavy Side-Branch hotspots (exclusive cone eliminated if bypassed)
+        without_d = _reachable_without(name)
+        exclusive = sorted(base_live - without_d)
+        excl_lines = sum(_decl_lines(decl_by_name[x]) for x in exclusive if x in decl_by_name)
+        excl_expr = sum(int(decl_by_name[x].get("expr_nodes", 0)) for x in exclusive if x in decl_by_name)
+        leverage = round(excl_expr / max(sig_nodes, 1), 2)
+        if excl_expr >= 200 or len(exclusive) >= 2:
+            bypass_candidates.append(
+                {
+                    "name": name,
+                    "display_name": d.get("display_name", name),
+                    "module": mod,
+                    "kind": d["kind"],
+                    "in_degree": len(live_callers),
+                    "signature_expr_nodes": sig_nodes,
+                    "exclusive_count": len(exclusive),
+                    "exclusive_declarations": [decl_by_name[x].get("display_name", x) for x in exclusive],
+                    "exclusive_lines": excl_lines,
+                    "exclusive_expr_nodes": excl_expr,
+                    "narrow_interface_ratio": leverage,
+                    "start_line": d.get("start_line"),
+                    "end_line": d.get("end_line"),
+                }
+            )
+
+        # 4. Genuine shared core keepers (in_degree >= 2)
+        if len(live_callers) >= 2:
+            shared_keepers.append(
+                {
+                    "name": name,
+                    "display_name": d.get("display_name", name),
+                    "module": mod,
+                    "kind": d["kind"],
+                    "in_degree": len(live_callers),
+                    "lines": lines,
+                    "expr_nodes": expr_nodes,
+                    "callers": [decl_by_name[c].get("display_name", c) for c in live_callers],
+                }
+            )
+
+    # 5. Intra-module repeated `have` shapes (re-encapsulation opportunities within one module!)
+    intra_reroll: list[dict] = []
+    if sites:
+        by_mod_shape: dict[tuple[str, tuple[str, ...]], list[tuple[str, dict]]] = defaultdict(list)
+        target_to_mod = {t["name"]: t["module"] for t in audit.get("targets", [])}
+        for tname, t_sites in sites.items():
+            mod = target_to_mod.get(tname, "")
+            if mod in protected_modules:
+                continue
+            for s in t_sites:
+                if s.get("live") and s.get("shape"):
+                    by_mod_shape[(mod, tuple(s["shape"]))].append((tname, s))
+        for (mod, _shape), hits in by_mod_shape.items():
+            if len(hits) >= 2:
+                total_span = sum(s["stop"] - s["start"] for _, s in hits)
+                intra_reroll.append(
+                    {
+                        "module": mod,
+                        "occurrences": len(hits),
+                        "distinct_theorems": sorted({t for t, _ in hits}),
+                        "sample_type": hits[0][1].get("type", ""),
+                        "local_names": [s["name"] for _, s in hits],
+                        "total_utf8_bytes": total_span,
+                    }
+                )
+        intra_reroll.sort(key=lambda r: (-r["occurrences"], -r["total_utf8_bytes"]))
+
+    dead_candidates.sort(key=lambda r: (-r["lines"], -r["expr_nodes"], r["name"]))
+    unroll_candidates.sort(key=lambda r: (r["in_degree"], -r["lines"], -r["expr_nodes"], r["name"]))
+    weaken_candidates.sort(key=lambda r: (-r["expr_nodes"], -r["lines"], r["name"]))
+    bypass_candidates.sort(key=lambda r: (-r["exclusive_expr_nodes"], -r["exclusive_count"], r["name"]))
+    shared_keepers.sort(key=lambda r: (-r["in_degree"], -r["expr_nodes"], r["name"]))
+
+    # Emit compact declaration graph table for slice rendering.
+    decl_table = []
+    for d in sorted(user_decls, key=lambda x: (x["module"], x.get("start_line") or 0, x["name"])):
+        name = d["name"]
+        decl_table.append(
+            {
+                "name": name,
+                "display_name": d.get("display_name", name),
+                "module": d["module"],
+                "kind": d["kind"],
+                "role": d.get("role") or ("dead" if d.get("is_dead") else "open_intermediate"),
+                "is_private": bool(d.get("is_private", False)),
+                "start_line": d.get("start_line"),
+                "end_line": d.get("end_line"),
+                "lines": _decl_lines(d),
+                "expr_nodes": int(d.get("expr_nodes", 0)),
+                "signature_expr_nodes": int(d.get("signature_expr_nodes", 0)),
+                "value_expr_nodes": int(d.get("value_expr_nodes", 0)),
+                "in_degree": len([c for c in callers[name] if c in base_live]),
+                "return_shape": d.get("return_shape", "other"),
+                "used_projections": d.get("used_projections", []),
+                "unused_structure_fields": d.get("unused_structure_fields", []),
+            }
+        )
+
+    return {
+        "schema_version": 1,
+        "summary": {
+            "user_declarations": len(user_decls),
+            "counts_by_role": dict(role_counts),
+            "lines_by_role": dict(role_lines),
+            "expr_nodes_by_role": dict(role_expr),
+            "dead_count": len(dead_candidates),
+            "unroll_inline_count": len(unroll_candidates),
+            "weaken_interface_count": len(weaken_candidates),
+            "bypass_bottleneck_count": len(bypass_candidates),
+            "shared_core_keeper_count": len(shared_keepers),
+            "intra_module_reroll_count": len(intra_reroll),
+        },
+        "root_targets": [
+            {
+                "name": t["name"],
+                "module": t["module"],
+                "type_pretty": t.get("type_pretty", ""),
+                "signature_expr_nodes": t.get("signature_expr_nodes", 0),
+                "proof_expr_nodes": t.get("proof_expr_nodes", 0),
+            }
+            for t in audit.get("targets", [])
+        ],
+        "statement_pinned": [
+            {
+                "name": d["name"],
+                "display_name": d.get("display_name", d["name"]),
+                "module": d["module"],
+                "kind": d["kind"],
+                "start_line": d.get("start_line"),
+                "end_line": d.get("end_line"),
+            }
+            for d in user_decls
+            if d.get("role") == "statement_pinned"
+        ],
+        "dead_branch_candidates": dead_candidates[:max_hotspots],
+        "unroll_inline_candidates": unroll_candidates[:max_hotspots],
+        "weaken_interface_candidates": weaken_candidates[:max_hotspots],
+        "bypass_bottleneck_candidates": bypass_candidates[:max_hotspots],
+        "shared_core_keepers": shared_keepers[:max_hotspots],
+        "intra_module_reroll_candidates": intra_reroll[:max_hotspots],
+        "declarations": decl_table,
+    }
+
+
+def render_unroll_slice_md(analysis: dict, sources: dict[str, bytes], *, max_sections: int = 8) -> str:
+    """Render an Agent-ready local Unroll -> Simplify -> Re-roll workspace briefing."""
+    s = analysis["summary"]
+    out: list[str] = [
+        "# Local Proof Compression Briefing (Unroll → Simplify / Re-prove → Re-encapsulate)",
+        "",
+        "## 1. Frozen Root Contract (DO NOT ALTER SIGNATURES OR AXIOMS)",
+        "",
+    ]
+    for t in analysis["root_targets"]:
+        out.append(f"- **Target** `{t['name']}` (`{t['module']}`, sig={t['signature_expr_nodes']}, proof={t['proof_expr_nodes']} DAG nodes)")
+        if t.get("type_pretty"):
+            out.append(f"  - Type: `{t['type_pretty']}`")
+    if analysis["statement_pinned"]:
+        out.append("")
+        out.append("Statement-pinned declarations (referenced by root target types; keep interfaces intact):")
+        for p in analysis["statement_pinned"]:
+            out.append(f"- `{p['display_name']}` ({p['kind']}, `{p['module']}` L{p.get('start_line')}-{p.get('end_line')})")
+
+    out.extend(
+        [
+            "",
+            "## 2. Local Cone Overview",
+            "",
+            f"- Total user declarations: **{s['user_declarations']}**",
+            f"- By role: `{s['counts_by_role']}` (lines: `{s['lines_by_role']}`)",
+            f"- Actionable hotspots: **{s['dead_count']}** dead branches, **{s['weaken_interface_count']}** over-strong interfaces, **{s['unroll_inline_count']}** unroll/inline candidates, **{s['bypass_bottleneck_count']}** heavy side-branch bottlenecks, **{s['intra_module_reroll_count']}** intra-module repeated `have` clusters",
+            "",
+            "| Declaration | Kind | Role | Lines | In-Deg | Expr DAG | Shape / Uses |",
+            "| :--- | :--- | :--- | :---: | :---: | :---: | :--- |",
+        ]
+    )
+    for row in analysis["declarations"]:
+        span = f"L{row['start_line']}-{row['end_line']} ({row['lines']})" if row.get("start_line") else "-"
+        uses = f"{row['return_shape']} {row['used_projections']}" if row["return_shape"] != "other" else ""
+        if row.get("unused_structure_fields"):
+            uses = (uses + " " if uses else "") + f"unused_fields={row['unused_structure_fields']}"
+        out.append(
+            f"| `{row['display_name']}` | {row['kind']} | `{row['role']}` | {span} | {row['in_degree']} | {row['expr_nodes']} | {uses} |"
+        )
+
+    if analysis["dead_branch_candidates"]:
+        out.extend(["", "## 3. Dead Branches (Safe Immediate Deletion)", ""])
+        for d in analysis["dead_branch_candidates"][:max_sections]:
+            out.append(f"- `{d['display_name']}` ({d['kind']}, `{d['module']}` L{d.get('start_line')}-{d.get('end_line')}, {d['lines']} lines, {d['expr_nodes']} DAG nodes)")
+
+    if analysis["weaken_interface_candidates"]:
+        out.extend(["", "## 4. Over-Strong Intermediate Interfaces (Weaken $I \\to H$)", ""])
+        for w in analysis["weaken_interface_candidates"][:max_sections]:
+            out.append(f"### `{w['display_name']}` — `{w['weaken_kind']}` (`{w['module']}` L{w.get('start_line')}-{w.get('end_line')})")
+            out.append(f"> {w['suggestion']}")
+            code = _snippet(sources, w["module"], w.get("start_line"), w.get("end_line"), max_lines=30)
+            if code:
+                out.extend(["", "```lean", code, "```", ""])
+
+    if analysis["unroll_inline_candidates"]:
+        out.extend(["", "## 5. Unroll / Inline Hotspots (Single-Caller or Thin Wrappers)", ""])
+        for u in analysis["unroll_inline_candidates"][:max_sections]:
+            caller_desc = ", ".join(f"`{c['display_name']}` (L{c.get('start_line')}-{c.get('end_line')})" for c in u["callers"])
+            out.append(f"### `{u['display_name']}` ({u['reason']}, {u['lines']} lines, {u['expr_nodes']} DAG) → called by {caller_desc}")
+            callee_code = _snippet(sources, u["module"], u.get("start_line"), u.get("end_line"), max_lines=24)
+            if callee_code:
+                out.extend(["", "**Callee:**", "```lean", callee_code, "```"])
+            if len(u["callers"]) == 1:
+                c0 = u["callers"][0]
+                caller_code = _snippet(sources, c0["module"], c0.get("start_line"), c0.get("end_line"), max_lines=28)
+                if caller_code:
+                    out.extend(["", f"**Sole Caller (`{c0['display_name']}`):**", "```lean", caller_code, "```"])
+            out.append("")
+
+    if analysis["bypass_bottleneck_candidates"]:
+        out.extend(["", "## 6. Heavy Exclusive-Cone Bottlenecks (Bypass / Re-prove via Mathlib)", ""])
+        for b in analysis["bypass_bottleneck_candidates"][:max_sections]:
+            out.append(
+                f"- `{b['display_name']}` (`{b['module']}` L{b.get('start_line')}-{b.get('end_line')}): "
+                f"exclusive cone = **{b['exclusive_count']} decls / {b['exclusive_lines']} lines / {b['exclusive_expr_nodes']} DAG nodes** "
+                f"(sig={b['signature_expr_nodes']}, leverage={b['narrow_interface_ratio']}×) — `{b['exclusive_declarations']}`"
+            )
+
+    if analysis["shared_core_keepers"] or analysis["intra_module_reroll_candidates"]:
+        out.extend(["", "## 7. Genuine Shared Cores & Intra-Module Re-encapsulation", ""])
+        for k in analysis["shared_core_keepers"][:max_sections]:
+            out.append(f"- **Keep/Clean shared core** `{k['display_name']}` (in-degree={k['in_degree']}, callers={k['callers']})")
+        for r in analysis["intra_module_reroll_candidates"][:max_sections]:
+            out.append(
+                f"- **Repeated local `have`** in `{r['module']}` ({r['occurrences']}× across {r['distinct_theorems']}, "
+                f"~{r['total_utf8_bytes']} B): `{r['sample_type']}`"
+            )
+
+    out.extend(
+        [
+            "",
+            "## 8. Refactoring Protocol",
+            "",
+            "1. Copy the source module(s) to a scratch directory (never overwrite originals blindly).",
+            "2. **Unroll & Simplify**: delete dead branches, weaken over-strong intermediates, inline single-caller wrappers, and bypass heavy bottlenecks with Mathlib or shorter direct proofs.",
+            "3. **Re-encapsulate**: keep or factor only genuinely shared helpers (`readable` edition: clear named helpers & comments; `compact` edition: minimal boilerplate + optional mechanical post-pass).",
+            "4. **Verify**: run `compress_pipeline.py verify --challenge challenge.json --source-dir <edited> --workdir <verify-dir>` to confirm kernel equivalence and generate `refactor-ledger.json`.",
+            "",
+        ]
+    )
+    return "\n".join(out)
+
+
+def diff_refactor_ledger(
+    before_audit: dict,
+    after_audit: dict,
+    before_sources: dict[str, bytes],
+    after_sources: dict[str, bytes],
+    *,
+    audited_modules: list[str] | None = None,
+) -> dict:
+    """Produce a kernel-verified structural refactor ledger between baseline and refactored code."""
+    mods_before = audited_modules or sorted({d["module"] for d in before_audit.get("declarations", [])})
+    mods_after = audited_modules or sorted({d["module"] for d in after_audit.get("declarations", [])})
+
+    def _user_map(audit_obj: dict) -> dict[str, dict]:
+        decls = audit_obj.get("declarations", [])
+        sfields: set[str] = set()
+        for d in decls:
+            for fname in d.get("structure_fields", ()):
+                sfields.add(f"{d['name']}.{fname}")
+                sfields.add(f"{d.get('display_name', d['name'])}.{fname}")
+        out: dict[str, dict] = {}
+        for d in decls:
+            if not _is_aux_decl(d, sfields):
+                out[d.get("display_name", d["name"])] = d
+        return out
+
+    b_map = _user_map(before_audit)
+    a_map = _user_map(after_audit)
+
+    # Compute in-degree in `after` for introduced helpers.
+    after_callers: dict[str, set[str]] = defaultdict(set)
+    after_name_to_disp = {d["name"]: disp for disp, d in a_map.items()}
+    for disp, d in a_map.items():
+        if not d.get("is_dead"):
+            for dep in d.get("direct_dependencies", ()):
+                dep_disp = after_name_to_disp.get(dep)
+                if dep_disp and dep_disp != disp:
+                    after_callers[dep_disp].add(disp)
+
+    deleted_dead: list[dict] = []
+    deleted_intermediates: list[dict] = []
+    weakened_or_retyped: list[dict] = []
+    reproved: list[dict] = []
+    introduced: list[dict] = []
+
+    for disp, bd in sorted(b_map.items()):
+        if disp not in a_map:
+            row = {
+                "name": disp,
+                "module": bd["module"],
+                "kind": bd["kind"],
+                "previous_role": bd.get("role") or ("dead" if bd.get("is_dead") else "open_intermediate"),
+                "lines_removed": _decl_lines(bd),
+                "expr_nodes_removed": int(bd.get("expr_nodes", 0)),
+            }
+            if row["previous_role"] == "dead":
+                deleted_dead.append(row)
+            else:
+                deleted_intermediates.append(row)
+        else:
+            ad = a_map[disp]
+            b_tk = bd.get("type_key")
+            a_tk = ad.get("type_key")
+            if b_tk and a_tk and b_tk != a_tk:
+                weakened_or_retyped.append(
+                    {
+                        "name": disp,
+                        "module": ad["module"],
+                        "kind": ad["kind"],
+                        "before_return_shape": bd.get("return_shape"),
+                        "after_return_shape": ad.get("return_shape"),
+                        "before_lines": _decl_lines(bd),
+                        "after_lines": _decl_lines(ad),
+                        "before_expr_nodes": int(bd.get("expr_nodes", 0)),
+                        "after_expr_nodes": int(ad.get("expr_nodes", 0)),
+                    }
+                )
+            elif _decl_lines(bd) != _decl_lines(ad) or int(bd.get("value_expr_nodes", bd.get("expr_nodes", 0))) != int(
+                ad.get("value_expr_nodes", ad.get("expr_nodes", 0))
+            ):
+                reproved.append(
+                    {
+                        "name": disp,
+                        "module": ad["module"],
+                        "kind": ad["kind"],
+                        "role": ad.get("role"),
+                        "before_lines": _decl_lines(bd),
+                        "after_lines": _decl_lines(ad),
+                        "before_expr_nodes": int(bd.get("expr_nodes", 0)),
+                        "after_expr_nodes": int(ad.get("expr_nodes", 0)),
+                    }
+                )
+
+    for disp, ad in sorted(a_map.items()):
+        if disp not in b_map:
+            introduced.append(
+                {
+                    "name": disp,
+                    "module": ad["module"],
+                    "kind": ad["kind"],
+                    "role": ad.get("role"),
+                    "lines": _decl_lines(ad),
+                    "expr_nodes": int(ad.get("expr_nodes", 0)),
+                    "callers": sorted(after_callers.get(disp, ())),
+                }
+            )
+
+    # Import diff per audited module
+    dropped_imports: dict[str, list[str]] = {}
+    added_imports: dict[str, list[str]] = {}
+    for mod in sorted(set(mods_before) | set(mods_after)):
+        b_imps = set(scan_imports(before_sources[mod].decode("utf-8", errors="replace"))) if mod in before_sources else set()
+        a_imps = set(scan_imports(after_sources[mod].decode("utf-8", errors="replace"))) if mod in after_sources else set()
+        if b_imps - a_imps:
+            dropped_imports[mod] = sorted(b_imps - a_imps)
+        if a_imps - b_imps:
+            added_imports[mod] = sorted(a_imps - b_imps)
+
+    def _sum_metrics(audit_obj: dict, src_map: dict[str, bytes], mod_list: list[str]) -> dict:
+        charged = {m: src_map[m] for m in mod_list if m in src_map}
+        payload = measure_payload(charged) if charged else {"source_utf8_bytes": 0, "zlib_9_bytes": 0, "bzip2_9_bytes": 0}
+        src_rows = audit_obj.get("sources", [])
+        return {
+            "source_tokens": sum(int(r.get("source_tokens", 0)) for r in src_rows),
+            "source_utf8_bytes": payload["source_utf8_bytes"],
+            "zlib_9_bytes": payload["zlib_9_bytes"],
+            "bzip2_9_bytes": payload["bzip2_9_bytes"],
+            "expr_nodes": sum(int(r.get("expr_nodes", 0)) for r in src_rows),
+        }
+
+    b_met = _sum_metrics(before_audit, before_sources, mods_before)
+    a_met = _sum_metrics(after_audit, after_sources, mods_after)
+
+    return {
+        "schema_version": 1,
+        "root_targets_preserved": bool(after_audit.get("all_goals_preserved", False)),
+        "clean_kernel_axioms": bool(after_audit.get("axioms", {}).get("clean_kernel_axioms", False)),
+        "before_metrics": b_met,
+        "after_metrics": a_met,
+        "delta": {
+            "source_tokens_saved": b_met["source_tokens"] - a_met["source_tokens"],
+            "source_utf8_bytes_saved": b_met["source_utf8_bytes"] - a_met["source_utf8_bytes"],
+            "zlib_9_bytes_saved": b_met["zlib_9_bytes"] - a_met["zlib_9_bytes"],
+            "bzip2_9_bytes_saved": b_met["bzip2_9_bytes"] - a_met["bzip2_9_bytes"],
+            "expr_nodes_saved": b_met["expr_nodes"] - a_met["expr_nodes"],
+            "user_declarations_before": len(b_map),
+            "user_declarations_after": len(a_map),
+        },
+        "deleted_dead_declarations": deleted_dead,
+        "inlined_or_bypassed_intermediates": deleted_intermediates,
+        "weakened_or_retyped_intermediates": weakened_or_retyped,
+        "reproved_declarations": reproved,
+        "introduced_helpers": introduced,
+        "dropped_imports": dropped_imports,
+        "added_imports": added_imports,
+    }

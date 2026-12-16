@@ -95,6 +95,7 @@ def verify_modules(
     total_timeout: float = 300.0,
     extra_lean_paths: list[str] | None = None,
     use_lake_env: bool = True,
+    auto_discover_targets: bool = False,
 ) -> dict:
     """Compile `sources` in isolation and run VerifyEquiv.lean (+ optional RefactorSites.lean)."""
     artifact = Path(artifact_dir).resolve()
@@ -104,8 +105,8 @@ def verify_modules(
         raise CompressionError(f"source module name collides with generated entry: {ENTRY_MODULE}")
     if not audited_modules:
         raise CompressionError("audited_modules must be nonempty")
-    if not targets:
-        raise CompressionError("targets must be nonempty")
+    if not targets and not auto_discover_targets:
+        raise CompressionError("targets must be nonempty unless auto_discover_targets is enabled")
     missing_audited = [m for m in audited_modules if m not in sources]
     if missing_audited:
         raise CompressionError(f"audited modules missing from sources: {missing_audited}")
@@ -210,6 +211,7 @@ def verify_modules(
             "entryModules": [ENTRY_MODULE],
             "auditedModules": list(audited_modules),
             "targets": targets,
+            "autoDiscoverTargets": bool(auto_discover_targets and not targets),
             "sources": [
                 {"moduleName": m, "path": str(module_to_relpath(m))} for m in audited_modules
             ],

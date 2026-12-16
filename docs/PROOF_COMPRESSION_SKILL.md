@@ -8,16 +8,16 @@ Proof compression and proof refactoring are separated from MAAM's evaluation-met
 
 ## Two-Pipeline Architecture
 
-1. **Pipeline 1 — Proof Compression (`skills/compress-lean-proofs/`)**:
+1. **Pipeline 1 — Local Semantic Proof Compression (`skills/compress-lean-proofs/`, v0.3.0)**:
    - Consumes existing verified Lean 4 proofs (standalone `.lean` files, external Lake repositories, MAAM suite archives, or isolated grouped worker requests).
-   - Enforces Challenge-Solution equivalence via `lean/VerifyEquiv.lean` (exact normalized theorem signatures, universe parameters, and 3-tier stratified axioms) instead of brittle Python self-hashing locks.
-   - Automatically detects Lake projects (`lakefile.toml`/`lakefile.lean`, custom `srcDir`, `lake-manifest.json` path dependencies, `lean-toolchain`, and cached `lake env printenv LEAN_PATH`; disable with `--no-lake-env`).
-   - Runs composable compression tiers:
-     - **Tier 0:** Freeze `challenge.json` from verified baseline.
-     - **Tier 1:** Deterministic zero-LLM symbolic cleanup — kernel-backed dead-declaration tree-shaking, redundant import minimization, Lean `unusedVariables`/`unusedTactic` diagnostic inspection, dead `have` deletion, `compact_local`, and safe tactic rewrites (`simpa`, single-`exact` unwrap, consecutive `intro` merge).
-     - **Tier 2:** Cross-module alpha-equivalent shared-lemma extraction (`lean/RefactorSites.lean`) with upstream dead-binding pruning and kernel-verified reachability from at least two distinct targets, concrete `exact?` term materialization, plus automated Lean >= 4.22 `by grind` collapse on verbose targets and long live `have` sites (gated by `VerifyEquiv.lean`, opt-out via `--no-grind`).
-     - **Tier 3:** Version-aware agent refactoring (`references/strategies.md` filters strategies by Lean version such as `grind` on Lean >= 4.22, supports `compact`/`modular`/`fast` modes and optional `lean-lsp-mcp` live feedback), gated by `compress_pipeline.py verify`.
-     - **Tier 4:** Emits read-only artifacts (`compression-receipt.json`, verified `compressed/` sources, and `export-study` manifests).
+   - Follows a **local `Unroll → Simplify / Weaken / Bypass → Re-encapsulate` workflow** inspired by large-scale formal proof compression (`grh-lean`): freezes only the final root target theorems (`root_target`), declarations referenced in target signatures (`statement_pinned`), and the axiom policy, while opening every local intermediate lemma, definition, and structure (`open_intermediate`) to deletion, inlining, interface weakening, bottleneck bypassing, and clean re-encapsulation.
+   - Enforces Challenge-Solution equivalence via `lean/VerifyEquiv.lean` (exact normalized theorem signatures, universe parameters, 3-tier stratified axioms, 4-role dependency classification, and kernel-level `And`/`Iff`/`structure` projection usage analysis) instead of brittle Python self-hashing locks.
+   - Automatically detects Lake projects (`lakefile.toml`/`lakefile.lean`, custom `srcDir`, `lake-manifest.json` path dependencies, `lean-toolchain`, and cached `lake env printenv LEAN_PATH`; disable with `--no-lake-env`), and supports `--auto-targets` to pin all public named theorems in the audited modules.
+   - Provides a composable 4-stage local workflow:
+     - **Stage 0 (`analyze`) — Freeze & Map the Local Cone:** Runs `VerifyEquiv.lean` and `cone_analysis.py` to freeze `challenge.json`, classify declarations (`root_target` / `statement_pinned` / `open_intermediate` / `dead`), detect single-caller unroll candidates, over-strong `And`/`Iff`/`structure` interfaces, exclusive-cone bottlenecks, and repeated intra-module `have` clusters, and emit an Agent-ready `slice.md`.
+     - **Stage 1 (`run` Tier 1) — Deterministic Symbolic Hygiene:** Kernel-backed dead-declaration tree-shaking, redundant import minimization, Lean `unusedVariables`/`unusedTactic` inspection, dead `have` deletion, `compact_local`, and safe tactic rewrites (`simpa`, single-`exact` unwrap, consecutive `intro` merge).
+     - **Stage 2 (`run` Tier 2 + Agent Semantic Refactoring) — Unroll, Weaken, Bypass & Re-encapsulate:** Guided by `cone-analysis.json` and `slice.md`, unrolls brittle local helpers, weakens over-strong intermediate interfaces, bypasses hand-rolled lemmas with standard library / Mathlib results, and re-encapsulates genuinely reused steps (`in_degree >= 2`) via intra-module or cross-module shared extraction (`lean/RefactorSites.lean`). Supports `--edition readable` (default, disables opaque `by grind` golf), `--edition compact` (enables Lean >= 4.22 `by grind` and hypothesis-guided `by grind [h...]`), and `--edition fast`.
+     - **Stage 3 (`verify` + `export-study`) — Kernel Verification, Refactor Ledger & Handoff:** Re-verifies edited proofs against `challenge.json`, emits a kernel-backed `refactor-ledger.json` (deleted dead declarations, bypassed/weakened intermediates, introduced helpers with caller lists, dropped imports, and token/byte/`zlib-9`/`bzip2-9`/DAG deltas), and writes read-only `compression-receipt.json` and `study.json` manifests.
 2. **Pipeline 2 — Evaluation & Accounting (`python -m maam`)**:
    - Consumes frozen read-only outputs via `maam precompression --study ...` or `maam external-reuse` without importing or coupling to proof-rewriting code.
 
@@ -28,18 +28,20 @@ Workspace discovery is declared in [.agents/skills.json](../.agents/skills.json)
 ### General Lean 4 / Lake Project
 
 ```bash
-python3 skills/compress-lean-proofs/scripts/compress_pipeline.py scan \
-  --project-dir /path/to/project \
-  --module ProofA --module ProofB \
-  --background-module Base \
-  --target thm_a --target thm_b
-
-python3 skills/compress-lean-proofs/scripts/compress_pipeline.py run \
+# 1. Freeze challenge & generate local cone hotspots (cone-analysis.json + slice.md)
+python3 skills/compress-lean-proofs/scripts/compress_pipeline.py analyze \
   --project-dir /path/to/project \
   --module ProofA --module ProofB \
   --background-module Base \
   --target thm_a --target thm_b \
-  --mode compact \
+  --workdir /tmp/cone-analysis
+
+# Or pin every public named theorem in a module automatically via --auto-targets
+python3 skills/compress-lean-proofs/scripts/compress_pipeline.py run \
+  --project-dir /path/to/project \
+  --module ProofA \
+  --auto-targets \
+  --edition readable \
   --workdir /tmp/compressed-out
 ```
 
@@ -47,7 +49,8 @@ python3 skills/compress-lean-proofs/scripts/compress_pipeline.py run \
 
 ```bash
 python3 skills/compress-lean-proofs/scripts/compress_pipeline.py verify \
-  --challenge /tmp/compressed-out/challenge.json \
+  --challenge /tmp/cone-analysis/challenge.json \
+  --project-dir /path/to/project \
   --source-dir /tmp/edited-sources \
   --workdir /tmp/verify-edited
 

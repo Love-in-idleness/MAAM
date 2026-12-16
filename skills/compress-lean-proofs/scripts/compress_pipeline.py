@@ -38,12 +38,14 @@ from _common import (
     strategy_hints_for_version,
     write_json,
 )
+from cone_analysis import analyze_local_cone, diff_refactor_ledger, render_unroll_slice_md
 from extract_shared import apply_shared, shared_candidates, verify_shared_reachability
 from local_rewrites import (
     apply_all_local_patterns,
     compact_local,
     line_indent,
     replace_theorem_proof_with_grind,
+    replace_theorem_proof_with_tactic,
     splice_bytes,
 )
 from scan_sites import load_project_sources, scan_portfolio
@@ -228,6 +230,123 @@ def _load_maam_suite_and_archive(suite_path: Path, archive_path: Path, condition
     }
 
 
+def analyze_local_portfolio(
+    sources: dict[str, bytes],
+    *,
+    audited_modules: list[str],
+    targets: list[dict],
+    workdir: Path,
+    background_modules: list[str] | None = None,
+    lean: str | None = None,
+    project_root: Path | None = None,
+    allowed_module_prefixes: list[str] | None = None,
+    declared_assumption_axioms: list[str] | None = None,
+    declared_assumption_prefixes: list[str] | None = None,
+    use_lake_env: bool = True,
+    auto_discover_targets: bool = False,
+    study_id: str = "local-cone-refactor",
+) -> dict:
+    """Freeze root target contract G and generate local Unroll/Weaken/Bypass cone diagnostics & slice.md."""
+    work = Path(workdir).resolve()
+    work.mkdir(parents=True, exist_ok=False)
+    bg_modules = list(dict.fromkeys(background_modules or []))
+    bg_set = set(bg_modules)
+    _, lean_info = resolve_lean(lean, project_root=project_root)
+    lake_info = inspect_lake_project(project_root, lean_info=lean_info, use_lake_env=use_lake_env)
+
+    prefixes = allowed_module_prefixes
+    if prefixes is not None:
+        prefixes = list(dict.fromkeys([*prefixes, *sources.keys()]))
+    baseline = verify_modules(
+        sources,
+        audited_modules=audited_modules,
+        targets=targets,
+        artifact_dir=work / "baseline-verify",
+        lean=lean,
+        project_root=project_root,
+        allowed_module_prefixes=prefixes,
+        declared_assumption_axioms=declared_assumption_axioms,
+        declared_assumption_prefixes=declared_assumption_prefixes,
+        inspect_sites=True,
+        use_lake_env=use_lake_env,
+        auto_discover_targets=auto_discover_targets,
+    )
+    if baseline["status"] != "verified":
+        return {
+            "schema_version": 1,
+            "skill": SKILL_NAME,
+            "skill_version": SKILL_VERSION,
+            "status": baseline["status"],
+            "failure": baseline.get("failure"),
+            "lean": {k: v for k, v in lean_info.items() if k != "env_override"},
+            "diagnostics": baseline.get("diagnostics", {}),
+        }
+
+    challenge_targets = [
+        {
+            "name": t["name"],
+            "expectedConst": t.get("expected_const"),
+            "expectedTypeKey": t["type_key"],
+            "expectedLevelParams": t["level_params"],
+        }
+        for t in baseline["audit"]["targets"]
+    ]
+    challenge_doc = {
+        "schema_version": 1,
+        "skill": SKILL_NAME,
+        "study_id": study_id,
+        "lean_version": lean_info["version"],
+        "background_modules": bg_modules,
+        "audited_modules": list(audited_modules),
+        "targets": challenge_targets,
+        "allowed_module_prefixes": allowed_module_prefixes or [],
+        "declared_assumption_axioms": declared_assumption_axioms or [],
+        "declared_assumption_prefixes": declared_assumption_prefixes or [],
+    }
+    write_json(work / "challenge.json", challenge_doc)
+    write_json(work / "baseline-audit.json", baseline["audit"])
+    baseline_manifest = _save_sources_snapshot(sources, work / "baseline", list(sources))
+
+    cone = analyze_local_cone(
+        baseline["audit"],
+        sources,
+        sites=baseline.get("sites", {}),
+        protected_modules=bg_set,
+    )
+    write_json(work / "cone-analysis.json", cone)
+    slice_md = render_unroll_slice_md(cone, sources)
+    (work / "slice.md").write_text(slice_md, encoding="utf-8")
+
+    has_mathlib = any(
+        m == "Mathlib" or m.startswith("Mathlib.") for m in baseline["audit"].get("imported_modules", [])
+    )
+    report = {
+        "schema_version": 1,
+        "skill": SKILL_NAME,
+        "skill_version": SKILL_VERSION,
+        "study_id": study_id,
+        "status": "analyzed",
+        "lean": {k: v for k, v in lean_info.items() if k != "env_override"},
+        "lake": lake_info,
+        "targets": [t["name"] for t in challenge_targets],
+        "metrics": baseline["metrics"],
+        "axioms": baseline["audit"]["axioms"],
+        "diagnostics": baseline.get("diagnostics", {}),
+        "cone_summary": cone["summary"],
+        "artifacts": {
+            "challenge": str(work / "challenge.json"),
+            "baseline_audit": str(work / "baseline-audit.json"),
+            "cone_analysis": str(work / "cone-analysis.json"),
+            "unroll_slice_md": str(work / "slice.md"),
+            "baseline_dir": str(work / "baseline"),
+        },
+        "baseline_files": baseline_manifest,
+        "strategy_hints": strategy_hints_for_version(lean_info, has_mathlib=has_mathlib),
+    }
+    write_json(work / "analyze-receipt.json", report)
+    return report
+
+
 def run_compression(
     sources: dict[str, bytes],
     *,
@@ -238,18 +357,28 @@ def run_compression(
     lean: str | None = None,
     project_root: Path | None = None,
     mode: str = "compact",
+    edition: str | None = None,
     max_shared: int = 2,
     try_exact_reproof: bool = True,
     try_grind: bool = True,
     max_grind_sites: int = 2,
     use_lake_env: bool = True,
+    auto_discover_targets: bool = False,
     allowed_module_prefixes: list[str] | None = None,
     declared_assumption_axioms: list[str] | None = None,
     declared_assumption_prefixes: list[str] | None = None,
     shared_module: str = SHARED_MODULE_DEFAULT,
     study_id: str = "compressed-proof-portfolio",
 ) -> dict:
-    """Execute Tier 0 -> Tier 1 -> Tier 2 (including Lean 4.22+ grind) automated proof compression."""
+    """Execute mechanical pre/post-pass compression with Tier 0 cone freeze and kernel verification."""
+    if edition == "readable":
+        try_grind = False
+        if mode == "compact":
+            mode = "modular"
+    elif edition == "fast":
+        mode = "fast"
+    elif edition == "compact":
+        mode = "compact"
     work = Path(workdir).resolve()
     work.mkdir(parents=True, exist_ok=False)
     bg_modules = list(dict.fromkeys(background_modules or []))
@@ -271,6 +400,7 @@ def run_compression(
         inspect: bool = False,
         stage: str = "prepared",
         extra_meta: dict | None = None,
+        allow_auto_targets: bool = False,
     ) -> dict:
         prefixes = allowed_module_prefixes
         if prefixes is not None:
@@ -287,6 +417,7 @@ def run_compression(
             declared_assumption_prefixes=declared_assumption_prefixes,
             inspect_sites=inspect,
             use_lake_env=use_lake_env,
+            auto_discover_targets=allow_auto_targets,
         )
         summary = {
             "label": label,
@@ -305,8 +436,15 @@ def run_compression(
             route_audited[label] = list(cand_audited)
         return res
 
-    # ---- Tier 0: Baseline verification and Challenge freeze ----
-    baseline = check_candidate("baseline", sources, audited_modules, inspect=True, stage="historical")
+    # ---- Tier 0: Baseline verification, Challenge freeze, and Local Cone Diagnostics ----
+    baseline = check_candidate(
+        "baseline",
+        sources,
+        audited_modules,
+        inspect=True,
+        stage="historical",
+        allow_auto_targets=auto_discover_targets,
+    )
     if baseline["status"] != "verified":
         receipt = {
             "schema_version": 1,
@@ -344,6 +482,15 @@ def run_compression(
         "declared_assumption_prefixes": declared_assumption_prefixes or [],
     }
     write_json(work / "challenge.json", challenge_doc)
+    write_json(work / "baseline-audit.json", baseline["audit"])
+    baseline_cone = analyze_local_cone(
+        baseline["audit"],
+        sources,
+        sites=baseline.get("sites", {}),
+        protected_modules=bg_set,
+    )
+    write_json(work / "cone-analysis.json", baseline_cone)
+    (work / "slice.md").write_text(render_unroll_slice_md(baseline_cone, sources), encoding="utf-8")
 
     current_label = "baseline"
     current_res = baseline
@@ -469,6 +616,47 @@ def run_compression(
                 local_lbl = "tier1-local"
             if _select_key(res, mode) <= _select_key(current_res, mode):
                 current_label, current_res, current_sources = local_lbl, res, dict(local_sources)
+
+    # ---- Tier 2A-local: Intra-module shared local helper extraction (single-module focus) ----
+    if max_shared > 0:
+        local_shared_sources = dict(current_sources)
+        local_shared_details: dict[str, dict] = {}
+        for mod, tnames in targets_by_mod.items():
+            if mod in bg_set or mod not in local_shared_sources:
+                continue
+            mod_text = local_shared_sources[mod].decode("utf-8")
+            mod_sites: list[dict] = []
+            for tname in tnames:
+                mod_sites.extend(current_res.get("sites", {}).get(tname, ()))
+            if len(mod_sites) < 2:
+                continue
+            proposals = shared_candidates({mod: mod_text}, {mod: mod_sites}, [mod])
+            if not proposals:
+                continue
+            changed_texts, _, _, details = apply_shared(
+                {mod: mod_text},
+                {mod: mod_sites},
+                proposals[:max_shared],
+                [],
+                local=True,
+            )
+            if details["lemmas"] and changed_texts[mod] != mod_text:
+                local_shared_sources[mod] = changed_texts[mod].encode("utf-8")
+                local_shared_details[mod] = details
+        if local_shared_details and local_shared_sources != current_sources:
+            res = check_candidate(
+                "tier2-local-shared",
+                local_shared_sources,
+                current_audited,
+                inspect=True,
+                extra_meta={"local_shared_extraction": local_shared_details},
+            )
+            if res["status"] == "verified" and _select_key(
+                verified_routes["tier2-local-shared"], mode, baseline_tokens=baseline_tokens
+            ) < _select_key(current_res, mode, baseline_tokens=baseline_tokens):
+                current_label = "tier2-local-shared"
+                current_res = verified_routes["tier2-local-shared"]
+                current_sources = local_shared_sources
 
     # ---- Tier 2: Cross-module shared lemma extraction ----
     # Only operate on modules with a 1:1 target mapping (clean byte spans) for safe multi-module factoring.
@@ -651,6 +839,37 @@ def run_compression(
                         current_label = lbl
                         current_res = verified_routes[lbl]
                         current_sources = cand_sources
+                elif ginfo.get("universal_hyp_binders"):
+                    # Fallback: try hypothesis-guided `by grind [h1, h2]` for universal Prop binders.
+                    hyps = ", ".join(ginfo["universal_hyp_binders"][:6])
+                    guided_tactic = f"by grind [{hyps}]"
+                    guided_text, guided_info = replace_theorem_proof_with_tactic(
+                        text, tname, tactic=guided_tactic
+                    )
+                    if guided_info.get("matched") and guided_text != text:
+                        glbl = f"tier2-grind-guided-{grind_idx}"
+                        gcand_sources = {**current_sources, mod: guided_text.encode("utf-8")}
+                        ggres = check_candidate(
+                            glbl,
+                            gcand_sources,
+                            current_audited,
+                            inspect=True,
+                            extra_meta={"grind_target": tname, "grind_info": guided_info},
+                        )
+                        if ggres["status"] == "verified":
+                            if shared_module in current_audited:
+                                reach = verify_shared_reachability(ggres["audit"]["declarations"], shared_module)
+                                reused_ok = len({t for ts in reach.values() for t in ts}) >= 2
+                                attempts[glbl]["shared_reachability"] = reach
+                                attempts[glbl]["verified_shared_reused"] = reused_ok
+                                verified_routes[glbl]["shared_reachability"] = reach
+                                verified_routes[glbl]["verified_shared_reused"] = reused_ok
+                            if _select_key(
+                                verified_routes[glbl], mode, baseline_tokens=baseline_tokens
+                            ) < _select_key(current_res, mode, baseline_tokens=baseline_tokens):
+                                current_label = glbl
+                                current_res = verified_routes[glbl]
+                                current_sources = gcand_sources
 
         # 2) Try bounded `by grind` collapse on longest remaining live `have` sites.
         for site_try in range(max_grind_sites):
@@ -736,6 +955,14 @@ def run_compression(
     # Save verified baseline & compressed snapshots cleanly.
     baseline_manifest = _save_sources_snapshot(sources, work / "baseline", list(sources))
     compressed_manifest = _save_sources_snapshot(best_sources, work / "compressed", list(best_sources))
+    refactor_ledger = diff_refactor_ledger(
+        baseline["audit"],
+        best_route["audit"],
+        sources,
+        best_sources,
+        audited_modules=best_audited,
+    )
+    write_json(work / "refactor-ledger.json", refactor_ledger)
 
     has_mathlib = any(
         m == "Mathlib" or m.startswith("Mathlib.") for m in baseline["audit"].get("imported_modules", [])
@@ -749,6 +976,7 @@ def run_compression(
         "study_id": study_id,
         "status": "compressed_verified",
         "mode": mode,
+        "edition": edition or mode,
         "lean": {k: v for k, v in lean_info.items() if k != "env_override"},
         "lake": lake_info,
         "background_modules": bg_modules,
@@ -765,6 +993,8 @@ def run_compression(
             "expr_nodes_saved": b_met["expr_nodes"] - c_met["expr_nodes"],
         },
         "axioms": best_route["audit"]["axioms"],
+        "cone_summary": baseline_cone["summary"],
+        "refactor_ledger": refactor_ledger,
         "baseline_files": baseline_manifest,
         "compressed_files": compressed_manifest,
         "attempts": attempts,
@@ -919,16 +1149,19 @@ def verify_against_challenge(
     lean: str | None = None,
     project_root: Path | None = None,
     use_lake_env: bool = True,
+    baseline_audit_path: Path | None = None,
+    baseline_dir: Path | None = None,
 ) -> dict:
-    """Verify manually/Agent-edited Lean modules against a frozen Challenge file (Tier 3 gate)."""
-    challenge = read_json(challenge_path)
+    """Verify manually/Agent-edited Lean modules against a frozen Challenge file and emit refactor ledger."""
+    challenge_file = Path(challenge_path).resolve()
+    challenge = read_json(challenge_file)
     bg_modules = list(challenge.get("background_modules", []))
     audited = list(audited_modules or challenge["audited_modules"])
     sources = load_project_sources(source_dir, audited, bg_modules)
     prefixes = challenge.get("allowed_module_prefixes") or None
     if prefixes:
         prefixes = list(dict.fromkeys([*prefixes, *sources.keys()]))
-    return verify_modules(
+    res = verify_modules(
         sources,
         audited_modules=audited,
         targets=challenge["targets"],
@@ -941,37 +1174,64 @@ def verify_against_challenge(
         inspect_sites=True,
         use_lake_env=use_lake_env,
     )
+    if res["status"] == "verified":
+        base_audit_file = baseline_audit_path or (challenge_file.parent / "baseline-audit.json")
+        base_src_dir = baseline_dir or (challenge_file.parent / "baseline")
+        if base_audit_file.is_file():
+            before_audit = read_json(base_audit_file)
+            before_sources: dict[str, bytes] = {}
+            if base_src_dir.is_dir():
+                for mod in challenge.get("audited_modules", audited):
+                    rel = module_to_relpath(mod)
+                    p = base_src_dir / rel
+                    if p.is_file():
+                        before_sources[mod] = p.read_bytes()
+            ledger = diff_refactor_ledger(
+                before_audit,
+                res["audit"],
+                before_sources,
+                sources,
+                audited_modules=audited,
+            )
+            write_json(Path(workdir).resolve() / "refactor-ledger.json", ledger, overwrite=True)
+            res["refactor_ledger"] = ledger
+    return res
 
 
 def build_parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(description=__doc__)
     sub = root.add_subparsers(dest="command", required=True)
 
-    for cmd in ("scan", "run"):
+    for cmd in ("analyze", "scan", "run"):
         p = sub.add_parser(cmd)
         p.add_argument("--project-dir", type=Path, help="Lean project root directory")
         p.add_argument("--module", action="append", default=[], help="audited proof module (repeatable)")
         p.add_argument("--background-module", action="append", default=[], help="fixed background module")
-        p.add_argument("--target", action="append", default=[], help="root target theorem name")
+        p.add_argument("--target", action="append", default=[], help="root target theorem name (repeatable; prefer final goal G only)")
+        p.add_argument("--auto-targets", action="store_true", help="auto-discover all public named theorems in audited modules")
         p.add_argument("--maam-suite", type=Path, help="optional frozen MAAM suite JSON")
         p.add_argument("--archive-bundle", type=Path, help="archived baseline bundle JSON (with --maam-suite)")
         p.add_argument("--lean", help="explicit Lean executable path")
         p.add_argument("--no-lake-env", action="store_true", help="skip `lake env printenv LEAN_PATH` auto-probing")
         p.add_argument("--study-id", default="compressed-proof-portfolio")
         p.add_argument("--output", type=Path, help="write a copy of JSON output to a new file")
-        if cmd == "run":
+        if cmd in ("analyze", "run"):
             p.add_argument("--workdir", required=True, type=Path, help="new output directory")
+        else:
+            p.add_argument("--workdir", type=Path, help="optional directory to keep scan artifacts")
+        if cmd == "run":
             p.add_argument("--mode", choices=("compact", "modular", "fast"), default="compact")
+            p.add_argument("--edition", choices=("readable", "compact", "fast"), help="delivery edition (`readable` disables opaque grind golf)")
             p.add_argument("--max-shared", type=int, default=2)
             p.add_argument("--no-exact-reproof", action="store_true")
             p.add_argument("--no-grind", action="store_true", help="disable Lean >= 4.22 `by grind` proof collapse")
-        else:
-            p.add_argument("--workdir", type=Path, help="optional directory to keep scan artifacts")
 
-    pv = sub.add_parser("verify", help="verify edited sources against a frozen challenge.json")
+    pv = sub.add_parser("verify", help="verify edited sources against a frozen challenge.json and emit refactor-ledger.json")
     pv.add_argument("--challenge", required=True, type=Path)
     pv.add_argument("--source-dir", required=True, type=Path)
+    pv.add_argument("--project-dir", type=Path, help="optional Lake project root (defaults to --source-dir)")
     pv.add_argument("--module", action="append", default=[], help="override audited modules (e.g., if shared helper added)")
+    pv.add_argument("--baseline-audit", type=Path, help="optional baseline-audit.json (auto-detected next to --challenge)")
     pv.add_argument("--workdir", required=True, type=Path)
     pv.add_argument("--lean", help="explicit Lean executable path")
     pv.add_argument("--no-lake-env", action="store_true")
@@ -992,7 +1252,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.command in ("scan", "run"):
+        if args.command in ("analyze", "scan", "run"):
             if args.maam_suite:
                 if not args.archive_bundle:
                     raise CompressionError("--maam-suite requires --archive-bundle")
@@ -1005,8 +1265,8 @@ def main(argv=None) -> int:
                 project_root = None
                 study_id = loaded["suite_id"] if args.study_id == "compressed-proof-portfolio" else args.study_id
             else:
-                if not args.project_dir or not args.module or not args.target:
-                    raise CompressionError("specify --project-dir, --module, and --target (or --maam-suite)")
+                if not args.project_dir or not args.module or (not args.target and not args.auto_targets):
+                    raise CompressionError("specify --project-dir, --module, and --target (or --auto-targets / --maam-suite)")
                 sources = load_project_sources(args.project_dir, args.module, args.background_module)
                 audited = args.module
                 background = args.background_module
@@ -1015,7 +1275,21 @@ def main(argv=None) -> int:
                 project_root = args.project_dir
                 study_id = args.study_id
 
-            if args.command == "scan":
+            if args.command == "analyze":
+                report = analyze_local_portfolio(
+                    sources,
+                    audited_modules=audited,
+                    targets=targets,
+                    workdir=args.workdir,
+                    background_modules=background,
+                    lean=args.lean,
+                    project_root=project_root,
+                    allowed_module_prefixes=allowed_prefixes,
+                    use_lake_env=not args.no_lake_env,
+                    auto_discover_targets=args.auto_targets,
+                    study_id=study_id,
+                )
+            elif args.command == "scan":
                 report = scan_portfolio(
                     sources,
                     audited_modules=audited,
@@ -1026,6 +1300,7 @@ def main(argv=None) -> int:
                     workdir=args.workdir,
                     allowed_module_prefixes=allowed_prefixes,
                     use_lake_env=not args.no_lake_env,
+                    auto_discover_targets=args.auto_targets,
                 )
             else:
                 report = run_compression(
@@ -1037,10 +1312,12 @@ def main(argv=None) -> int:
                     lean=args.lean,
                     project_root=project_root,
                     mode=args.mode,
+                    edition=args.edition,
                     max_shared=args.max_shared,
                     try_exact_reproof=not args.no_exact_reproof,
                     try_grind=not args.no_grind,
                     use_lake_env=not args.no_lake_env,
+                    auto_discover_targets=args.auto_targets,
                     allowed_module_prefixes=allowed_prefixes,
                     study_id=study_id,
                 )
@@ -1048,7 +1325,7 @@ def main(argv=None) -> int:
                 write_json(args.output, report)
             else:
                 print(json.dumps(report, ensure_ascii=False, indent=2))
-            return 0 if report.get("status") in {"scanned", "compressed_verified"} else 2
+            return 0 if report.get("status") in {"analyzed", "scanned", "compressed_verified"} else 2
 
         if args.command == "verify":
             report = verify_against_challenge(
@@ -1057,7 +1334,9 @@ def main(argv=None) -> int:
                 args.workdir,
                 audited_modules=args.module or None,
                 lean=args.lean,
+                project_root=args.project_dir or args.source_dir,
                 use_lake_env=not args.no_lake_env,
+                baseline_audit_path=args.baseline_audit,
             )
             if args.output:
                 write_json(args.output, report)

@@ -362,15 +362,29 @@ def _find_top_level_assign(text: str, start: int) -> int:
     return -1
 
 
-def replace_theorem_proof_with_grind(
+_UNIVERSAL_HYP_BINDER_RE = re.compile(r"\(\s*([A-Za-z_][A-Za-z0-9_']*)\s*:\s*[^()]*?(?:∀|forall|→|↔)[^()]*\)")
+
+
+def extract_universal_hyp_binders(header_text: str) -> list[str]:
+    """Extract explicit binder names with ∀/→/↔ types from a theorem header for guided `grind [h...]`."""
+    found: list[str] = []
+    for m in _UNIVERSAL_HYP_BINDER_RE.finditer(header_text):
+        name = m.group(1)
+        if name not in found:
+            found.append(name)
+    return found
+
+
+def replace_theorem_proof_with_tactic(
     text: str,
     decl_name: str,
+    tactic: str = "by grind",
     *,
     min_body_bytes: int = 24,
 ) -> tuple[str, dict]:
-    """Generate a candidate replacing a verbose theorem/lemma proof body with `by grind`.
+    """Generate a candidate replacing a verbose theorem/lemma proof body with `tactic`.
 
-    Intended only for Lean >= 4.22.0 and always gated downstream by VerifyEquiv.lean.
+    Always gated downstream by VerifyEquiv.lean.
     """
     short = decl_name.split(".")[-1]
     lines = text.splitlines(keepends=True)
@@ -382,7 +396,6 @@ def replace_theorem_proof_with_grind(
 
     in_block_comment = 0
     for idx, line in enumerate(lines):
-        # Track simple block comment nesting across lines.
         if in_block_comment > 0:
             in_block_comment += line.count("/-") - line.count("-/")
             if in_block_comment < 0:
@@ -404,7 +417,6 @@ def replace_theorem_proof_with_grind(
         if assign_idx < 0:
             continue
 
-        # Find end of declaration block: first subsequent top-level line at <= decl_indent.
         assign_line_idx = idx
         while assign_line_idx + 1 < len(lines) and offsets[assign_line_idx + 1] <= assign_idx:
             assign_line_idx += 1
@@ -423,23 +435,41 @@ def replace_theorem_proof_with_grind(
                 end_line_idx = j
                 break
 
-        # Trim trailing blank lines from the replaced slice so spacing between decls is preserved.
         body_end_line = end_line_idx
         while body_end_line > assign_line_idx + 1 and not lines[body_end_line - 1].strip():
             body_end_line -= 1
         end_offset = offsets[body_end_line] if body_end_line < len(lines) else len(text)
         body_raw = text[assign_idx + 2 : end_offset]
         body_norm = " ".join(body_raw.split())
-        if body_norm == "by grind" or len(body_raw.strip().encode("utf-8")) < min_body_bytes:
-            return text, {"matched": False, "decl": decl_name, "reason": "body already compact or uses grind"}
+        if body_norm == tactic or len(body_raw.strip().encode("utf-8")) < min_body_bytes:
+            return text, {"matched": False, "decl": decl_name, "reason": f"body already compact or uses {tactic}"}
 
+        header_text = text[offsets[idx] : assign_idx]
+        line_start = text.rfind("\n", 0, assign_idx) + 1
+        prefix_len = (assign_idx + 2) - line_start
         trailing_nl = "\n" if text[assign_idx + 2 : end_offset].endswith("\n") else ""
-        candidate = text[: assign_idx + 2] + " by grind" + trailing_nl + text[end_offset:]
+        if prefix_len + 1 + len(tactic) > 100:
+            replacement = f"\n{match['indent']}  {tactic}{trailing_nl}"
+        else:
+            replacement = f" {tactic}{trailing_nl}"
+        candidate = text[: assign_idx + 2] + replacement + text[end_offset:]
         return candidate, {
             "matched": True,
             "decl": decl_name,
+            "tactic": tactic,
             "line": idx + 1,
             "original_body_bytes": len(body_raw.strip().encode("utf-8")),
+            "universal_hyp_binders": extract_universal_hyp_binders(header_text),
         }
 
     return text, {"matched": False, "decl": decl_name, "reason": "theorem header not found"}
+
+
+def replace_theorem_proof_with_grind(
+    text: str,
+    decl_name: str,
+    *,
+    min_body_bytes: int = 24,
+) -> tuple[str, dict]:
+    """Generate a candidate replacing a verbose theorem/lemma proof body with `by grind`."""
+    return replace_theorem_proof_with_tactic(text, decl_name, tactic="by grind", min_body_bytes=min_body_bytes)
