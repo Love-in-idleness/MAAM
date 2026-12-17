@@ -15,8 +15,80 @@ from __future__ import annotations
 
 from collections import defaultdict
 from pathlib import Path
+import re
 
-from _common import measure_payload, scan_imports
+from _common import measure_payload, scan_imports, strip_lean_comments
+
+_IMPLICIT_MACRO_ATTR_RE = re.compile(
+    r"@\[[^\]]*\b(simp|ext|grind|instance|aesop|norm_cast|push_cast)\b[^\]]*\][ \t\r\n]+"
+    r"(?:(?:@\[[^\]]*\][ \t\r\n]+)*)"
+    r"(?:(?:public|private|protected|local|noncomputable|scoped)[ \t]+)*"
+    r"(?:theorem|lemma|def|abbrev|instance)[ \t]+([A-Za-z_][A-Za-z0-9_'.]*)"
+)
+_INSTANCE_DECL_RE = re.compile(
+    r"^[ \t]*(?:@\[[^\]]*\][ \t]*)*(?:(?:public|private|protected|local|noncomputable|scoped)[ \t]+)*instance\b"
+    r"(?:[ \t]*\[[^\]]*\])?[ \t]*([A-Za-z_][A-Za-z0-9_'.]*)",
+    re.MULTILINE,
+)
+
+
+def _strip_comments_and_strings(source_text: str) -> str:
+    """Strip comments via `_common.strip_lean_comments` and mask string literals for macro scanning."""
+    no_comments = strip_lean_comments(source_text)
+    out: list[str] = []
+    i = 0
+    n = len(no_comments)
+    while i < n:
+        if no_comments[i] == '"':
+            out.append('""')
+            i += 1
+            while i < n:
+                if no_comments[i] == "\\" and i + 1 < n:
+                    i += 2
+                elif no_comments[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+        else:
+            out.append(no_comments[i])
+            i += 1
+    return "".join(out)
+
+
+def detect_implicit_automation_macros(sources: dict[str, bytes]) -> dict[str, dict[str, list[str]]]:
+    """Scan Lean sources for `@[simp]`/`@[ext]`/`@[grind]`/`instance` implicit automation macros."""
+    detected: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    for mod, blob in sources.items():
+        text = blob.decode("utf-8", errors="replace") if isinstance(blob, (bytes, bytearray)) else str(blob)
+        cleaned = _strip_comments_and_strings(text)
+        for m in _IMPLICIT_MACRO_ATTR_RE.finditer(cleaned):
+            tag, raw_name = m.group(1), m.group(2)
+            detected[mod][raw_name].add(tag)
+            detected[mod][f"{mod}.{raw_name}"].add(tag)
+        for m in _INSTANCE_DECL_RE.finditer(cleaned):
+            raw_name = m.group(1)
+            if raw_name and raw_name != ":":
+                detected[mod][raw_name].add("instance")
+                detected[mod][f"{mod}.{raw_name}"].add("instance")
+    return {mod: {k: sorted(v) for k, v in entries.items()} for mod, entries in detected.items()}
+
+
+def implicit_macro_tags_for(
+    name: str,
+    display_name: str,
+    module: str,
+    detected_by_mod: dict[str, dict[str, list[str]]],
+) -> list[str]:
+    """Return sorted implicit automation macro tags for a declaration within `module`."""
+    mod_map = detected_by_mod.get(module)
+    if not mod_map:
+        return []
+    tags: set[str] = set()
+    for candidate in (name, display_name, name.rsplit(".", 1)[-1], display_name.rsplit(".", 1)[-1]):
+        if candidate in mod_map:
+            tags.update(mod_map[candidate])
+    return sorted(tags)
 
 _AUX_SUFFIXES = (
     ".mk",
@@ -147,12 +219,20 @@ def analyze_local_cone(
         return seen
 
     base_live = _reachable_without(None)
+    detected_macros = detect_implicit_automation_macros(sources)
+    macro_tags_by_name: dict[str, list[str]] = {
+        d["name"]: implicit_macro_tags_for(
+            d["name"], d.get("display_name", d["name"]), d["module"], detected_macros
+        )
+        for d in user_decls
+    }
 
     dead_candidates: list[dict] = []
     unroll_candidates: list[dict] = []
     weaken_candidates: list[dict] = []
     bypass_candidates: list[dict] = []
     shared_keepers: list[dict] = []
+    protected_implicit_macros: list[dict] = []
 
     for d in user_decls:
         name = d["name"]
@@ -163,6 +243,7 @@ def analyze_local_cone(
         sig_nodes = int(d.get("signature_expr_nodes", 0))
         val_nodes = int(d.get("value_expr_nodes", 0))
         live_callers = sorted(c for c in callers[name] if c in base_live)
+        macro_tags = macro_tags_by_name.get(name, [])
 
         if role == "dead":
             if mod not in protected_modules:
@@ -183,37 +264,52 @@ def analyze_local_cone(
         if role != "open_intermediate" or mod in protected_modules:
             continue
 
-        # 1. Unroll / Inline hotspots: single caller OR thin wrapper (<= 2 callers, small body)
-        if len(live_callers) == 1 or (len(live_callers) <= 2 and val_nodes <= 120 and lines <= 12):
-            reason = "single_caller_unroll" if len(live_callers) == 1 else "thin_wrapper_inline"
-            caller_rows = []
-            for cname in live_callers:
-                cd = decl_by_name.get(cname, {})
-                caller_rows.append(
-                    {
-                        "name": cname,
-                        "display_name": cd.get("display_name", cname),
-                        "module": cd.get("module"),
-                        "start_line": cd.get("start_line"),
-                        "end_line": cd.get("end_line"),
-                    }
-                )
-            unroll_candidates.append(
+        if macro_tags:
+            protected_implicit_macros.append(
                 {
                     "name": name,
                     "display_name": d.get("display_name", name),
                     "module": mod,
                     "kind": d["kind"],
-                    "reason": reason,
-                    "in_degree": len(live_callers),
+                    "macro_tags": macro_tags,
                     "lines": lines,
                     "start_line": d.get("start_line"),
                     "end_line": d.get("end_line"),
                     "expr_nodes": expr_nodes,
-                    "value_expr_nodes": val_nodes,
-                    "callers": caller_rows,
                 }
             )
+        else:
+            # 1. Unroll / Inline hotspots: single caller OR thin wrapper (<= 2 callers, small body)
+            if len(live_callers) == 1 or (len(live_callers) <= 2 and val_nodes <= 120 and lines <= 12):
+                reason = "single_caller_unroll" if len(live_callers) == 1 else "thin_wrapper_inline"
+                caller_rows = []
+                for cname in live_callers:
+                    cd = decl_by_name.get(cname, {})
+                    caller_rows.append(
+                        {
+                            "name": cname,
+                            "display_name": cd.get("display_name", cname),
+                            "module": cd.get("module"),
+                            "start_line": cd.get("start_line"),
+                            "end_line": cd.get("end_line"),
+                        }
+                    )
+                unroll_candidates.append(
+                    {
+                        "name": name,
+                        "display_name": d.get("display_name", name),
+                        "module": mod,
+                        "kind": d["kind"],
+                        "reason": reason,
+                        "in_degree": len(live_callers),
+                        "lines": lines,
+                        "start_line": d.get("start_line"),
+                        "end_line": d.get("end_line"),
+                        "expr_nodes": expr_nodes,
+                        "value_expr_nodes": val_nodes,
+                        "callers": caller_rows,
+                    }
+                )
 
         # 2. Weaken-interface hotspots (Prop. 1: I = P ∧ Q -> P; ↔ -> →; unused structure fields)
         ret_shape = d.get("return_shape", "other")
@@ -367,7 +463,11 @@ def analyze_local_cone(
         return cur
 
     # 4a. Non-pinned intermediate definition layers (internal helper defs and their signature-dependent shells)
-    open_defs = sorted(n for n in open_names if decl_by_name[n]["kind"] in _DEF_KINDS)
+    open_defs = sorted(
+        n
+        for n in open_names
+        if decl_by_name[n]["kind"] in _DEF_KINDS and not macro_tags_by_name.get(n)
+    )
     raw_shells: list[set[str]] = []
     for def_name in open_defs:
         shell = {def_name}
@@ -400,6 +500,8 @@ def analyze_local_cone(
     # (an exit lemma whose live cone exclusively dominates a multi-lemma proof chain).
     raw_proof_clusters: list[tuple[str, set[str]]] = []
     for u in sorted(open_names - claimed_by_def_layers):
+        if macro_tags_by_name.get(u):
+            continue
         excl = (base_live - _reachable_without(u)) & (open_names - claimed_by_def_layers)
         if len(excl) >= 2:
             raw_proof_clusters.append((u, excl))
@@ -474,6 +576,10 @@ def analyze_local_cone(
             "external_callers": [decl_by_name[c].get("display_name", c) for c in ext_callers],
             "total_lines": total_lines,
             "total_expr_nodes": total_expr,
+            "max_compound_tree_to_dag_log2": round(
+                max((float(decl_by_name[n].get("compound_tree_to_dag_log2", 0.0)) for n in ordered), default=0.0),
+                4,
+            ),
             "exit_signature_expr_nodes": exit_sig_nodes,
             "leverage_ratio": round(total_expr / exit_sig_nodes, 2),
             "dissolution_hint": hint,
@@ -543,6 +649,28 @@ def analyze_local_cone(
     weaken_candidates.sort(key=lambda r: (-r["expr_nodes"], -r["lines"], r["name"]))
     bypass_candidates.sort(key=lambda r: (-r["exclusive_expr_nodes"], -r["exclusive_count"], r["name"]))
     shared_keepers.sort(key=lambda r: (-r["in_degree"], -r["expr_nodes"], r["name"]))
+    protected_implicit_macros.sort(key=lambda r: (r["module"], r.get("start_line") or 0, r["name"]))
+
+    high_redundancy: list[dict] = []
+    for d in user_decls:
+        role = d.get("role") or ("dead" if d.get("is_dead") else "open_intermediate")
+        if role not in {"open_intermediate", "root_target"} or d["module"] in protected_modules:
+            continue
+        log2_ratio = float(d.get("compound_tree_to_dag_log2", 0.0))
+        if log2_ratio >= 1.0:
+            high_redundancy.append(
+                {
+                    "name": d["name"],
+                    "display_name": d.get("display_name", d["name"]),
+                    "module": d["module"],
+                    "kind": d["kind"],
+                    "role": role,
+                    "lines": _decl_lines(d),
+                    "expr_nodes": int(d.get("expr_nodes", 0)),
+                    "compound_tree_to_dag_log2": round(log2_ratio, 4),
+                }
+            )
+    high_redundancy.sort(key=lambda r: (-r["compound_tree_to_dag_log2"], -r["expr_nodes"], r["name"]))
 
     # Emit compact declaration graph table for slice rendering.
     decl_table = []
@@ -556,12 +684,14 @@ def analyze_local_cone(
                 "kind": d["kind"],
                 "role": d.get("role") or ("dead" if d.get("is_dead") else "open_intermediate"),
                 "is_private": bool(d.get("is_private", False)),
+                "implicit_macro_tags": macro_tags_by_name.get(name, []),
                 "start_line": d.get("start_line"),
                 "end_line": d.get("end_line"),
                 "lines": _decl_lines(d),
                 "expr_nodes": int(d.get("expr_nodes", 0)),
                 "signature_expr_nodes": int(d.get("signature_expr_nodes", 0)),
                 "value_expr_nodes": int(d.get("value_expr_nodes", 0)),
+                "compound_tree_to_dag_log2": round(float(d.get("compound_tree_to_dag_log2", 0.0)), 4),
                 "in_degree": len([c for c in callers[name] if c in base_live]),
                 "return_shape": d.get("return_shape", "other"),
                 "used_projections": d.get("used_projections", []),
@@ -583,6 +713,7 @@ def analyze_local_cone(
             "bypass_bottleneck_count": len(bypass_candidates),
             "shared_core_keeper_count": len(shared_keepers),
             "intra_module_reroll_count": len(intra_reroll),
+            "implicit_macro_count": len(protected_implicit_macros),
         },
         "root_targets": [
             {
@@ -613,6 +744,8 @@ def analyze_local_cone(
         "bypass_bottleneck_candidates": bypass_candidates[:max_hotspots],
         "shared_core_keepers": shared_keepers[:max_hotspots],
         "intra_module_reroll_candidates": intra_reroll[:max_hotspots],
+        "protected_implicit_macros": protected_implicit_macros[:max_hotspots],
+        "high_redundancy_declarations": high_redundancy[:max_hotspots],
         "declarations": decl_table,
     }
 
@@ -749,6 +882,20 @@ def render_unroll_slice_md(
                 f"- Repeated local `have` in `{r['module']}` ({r['occurrences']}× across {r['distinct_theorems']}, ~{r['total_utf8_bytes']} B): `{r['sample_type']}`"
             )
 
+    if analysis.get("protected_implicit_macros"):
+        macro_s = ", ".join(
+            f"`{_short_name(m['display_name'])}` ({','.join(m['macro_tags'])})"
+            for m in analysis["protected_implicit_macros"][:max_sections]
+        )
+        out.extend(
+            [
+                "",
+                "## 7b. Protected Implicit Automation Macros (Do NOT Inline/Delete)",
+                "",
+                f"- {macro_s}",
+            ]
+        )
+
     out.extend(
         [
             "",
@@ -756,7 +903,7 @@ def render_unroll_slice_md(
             "",
             "1. **Mechanical Pre-Unroll**: Run `compress_pipeline.py unroll --analyze-dir <analyze-dir> --mode inline --workdir <unroll-dir>` to prune dead code and mechanically inline eligible single-caller helpers automatically.",
             "2. **Dissolve Top Clusters First (`C1`, `C2`, ...)**: For each large cluster in §3, generate its cluster workbench (`--mode cluster --cluster Ck`) and ask: *can its internal `def`s / round-trip lemmas be deleted completely and replaced by a direct proof or simpler witness for the exit edge?* Do NOT merely polish inside existing lemma boxes.",
-            "3. **Fast Edit Loop + Stop-Loss**: Iterate with `compress_pipeline.py check` (~1–10s), run `compress_pipeline.py verify --overwrite` at cluster milestones and final handoff, preserve docstrings on retained public declarations, drop redundant imports, and stop once an extra pass yields `< 2%` improvement on both `source_tokens` and `expr_nodes`.",
+            "3. **Fast Edit Loop + Stop-Loss**: Iterate with `compress_pipeline.py check` (~1–10s), run `compress_pipeline.py verify --overwrite` at cluster milestones and final handoff, preserve docstrings on retained public declarations, drop redundant imports, and stop once an extra pass yields `< 2%` improvement on both `module_lean_syntax_tokens` (`source_tokens`) and `alpha_kernel_dag_nodes` (`expr_nodes`).",
             "",
         ]
     )
@@ -886,6 +1033,8 @@ def diff_refactor_ledger(
             measure_payload(charged)
             if charged
             else {
+                "module_lean_syntax_tokens": 0,
+                "header_tokens": 0,
                 "source_utf8_bytes": 0,
                 "zlib_9_bytes": 0,
                 "bzip2_9_bytes": 0,
@@ -896,7 +1045,11 @@ def diff_refactor_ledger(
             }
         )
         src_rows = audit_obj.get("sources", [])
+        alpha_dag = sum(int(r.get("alpha_kernel_dag_nodes", r.get("expr_nodes", 0))) for r in src_rows)
         return {
+            "module_lean_syntax_tokens": payload["module_lean_syntax_tokens"],
+            "header_tokens": payload["header_tokens"],
+            "alpha_kernel_dag_nodes": alpha_dag,
             "source_tokens": sum(int(r.get("source_tokens", 0)) for r in src_rows),
             "source_utf8_bytes": payload["source_utf8_bytes"],
             "zlib_9_bytes": payload["zlib_9_bytes"],
@@ -905,7 +1058,7 @@ def diff_refactor_ledger(
             "code_only_zlib_9_bytes": payload["code_only_zlib_9_bytes"],
             "code_only_bzip2_9_bytes": payload["code_only_bzip2_9_bytes"],
             "docstring_count": payload["docstring_count"],
-            "expr_nodes": sum(int(r.get("expr_nodes", 0)) for r in src_rows),
+            "expr_nodes": alpha_dag,
         }
 
     b_met = _sum_metrics(before_audit, before_sources, mods_before)
@@ -918,6 +1071,8 @@ def diff_refactor_ledger(
         "before_metrics": b_met,
         "after_metrics": a_met,
         "delta": {
+            "module_lean_syntax_tokens_saved": b_met["module_lean_syntax_tokens"] - a_met["module_lean_syntax_tokens"],
+            "alpha_kernel_dag_nodes_saved": b_met["alpha_kernel_dag_nodes"] - a_met["alpha_kernel_dag_nodes"],
             "source_tokens_saved": b_met["source_tokens"] - a_met["source_tokens"],
             "source_utf8_bytes_saved": b_met["source_utf8_bytes"] - a_met["source_utf8_bytes"],
             "zlib_9_bytes_saved": b_met["zlib_9_bytes"] - a_met["zlib_9_bytes"],

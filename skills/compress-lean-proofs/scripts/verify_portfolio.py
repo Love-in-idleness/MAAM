@@ -248,14 +248,24 @@ def verify_modules(
         audited_blobs = {m: sources[m] for m in audited_modules}
         payload_metrics = measure_payload(audited_blobs)
         per_mod_tokens = {row["module"]: row["source_tokens"] for row in audit["sources"]}
-        per_mod_nodes = {row["module"]: row["expr_nodes"] for row in audit["sources"]}
+        per_mod_code_tokens = {
+            row["module"]: row.get("module_code_tokens", row["source_tokens"]) for row in audit["sources"]
+        }
+        per_mod_nodes = {
+            row["module"]: row.get("alpha_kernel_dag_nodes", row["expr_nodes"]) for row in audit["sources"]
+        }
         per_mod_bytes = {row["module"]: row["source_utf8_bytes"] for row in audit["sources"]}
+        by_mod_syntax = payload_metrics["by_module_syntax_tokens"]
 
         result.update(
             status="verified",
             audit=audit,
             diagnostics=parse_lean_diagnostics("\n".join(combined_compiler_output)),
             metrics={
+                "module_lean_syntax_tokens": payload_metrics["module_lean_syntax_tokens"],
+                "header_tokens": payload_metrics["header_tokens"],
+                "alpha_kernel_dag_nodes": sum(per_mod_nodes.values()),
+                "kernel_code_tokens": sum(per_mod_code_tokens.values()),
                 "source_tokens": sum(per_mod_tokens.values()),
                 "source_utf8_bytes": payload_metrics["source_utf8_bytes"],
                 "zlib_9_bytes": payload_metrics["zlib_9_bytes"],
@@ -268,6 +278,10 @@ def verify_modules(
                 "compile_seconds": round(sum(c["seconds"] for c in commands if c["stage"].startswith("compile:")), 6),
                 "by_module": {
                     m: {
+                        "module_lean_syntax_tokens": by_mod_syntax.get(m, {}).get("module_lean_syntax_tokens", 0),
+                        "header_tokens": by_mod_syntax.get(m, {}).get("header_tokens", 0),
+                        "alpha_kernel_dag_nodes": per_mod_nodes.get(m, 0),
+                        "kernel_code_tokens": per_mod_code_tokens.get(m, 0),
                         "source_tokens": per_mod_tokens.get(m, 0),
                         "source_utf8_bytes": per_mod_bytes.get(m, 0),
                         "expr_nodes": per_mod_nodes.get(m, 0),
@@ -433,6 +447,8 @@ def check_modules(
             "diagnostics": parse_lean_diagnostics("\n".join(combined_output)),
             "metrics": {
                 "lines": total_lines,
+                "module_lean_syntax_tokens": payload["module_lean_syntax_tokens"],
+                "header_tokens": payload["header_tokens"],
                 "source_utf8_bytes": payload["source_utf8_bytes"],
                 "zlib_9_bytes": payload["zlib_9_bytes"],
                 "code_only_utf8_bytes": payload["code_only_utf8_bytes"],

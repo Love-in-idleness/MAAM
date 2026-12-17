@@ -24,6 +24,7 @@ import tree_shake
 import unroll_workbench
 import verify_portfolio
 from maam.precompression import compare_study
+from maam.structural_cost import count_lean_module_tokens as maam_count_lean_module_tokens
 
 
 class SkillIsolationAndLayoutTests(unittest.TestCase):
@@ -811,6 +812,277 @@ class SharedExtractionAndHandoffTests(unittest.TestCase):
             bypassed = [x["name"] for x in full_ver["refactor_ledger"]["inlined_or_bypassed_intermediates"]]
             self.assertIn("CleanDemo.helper_a", bypassed)
             self.assertIn("CleanDemo.helper_b", bypassed)
+
+    def test_v042_structural_token_and_alpha_dag_alignment_with_maam(self):
+        rich_src = (
+            "/- outer /- nested -/ comment -/\n"
+            "module\n"
+            "public import Init\n"
+            "import Std\n"
+            "/-! Module header doc -/\n"
+            "variable (n : Nat)\n"
+            "local infix:50 \" ≋ \" => fun (a b : Nat) => a = b\n"
+            "/-- Decl docstring -/\n"
+            "def «weird name» (x : Nat) : String := s!\"val={x + 1}\" ++ r#\"raw\"#\n"
+            "theorem t : n ≋ n := rfl\n"
+        )
+        self.assertEqual(
+            _common.count_lean_module_tokens(rich_src),
+            maam_count_lean_module_tokens(rich_src),
+        )
+
+        base_src = (
+            "import Init\n"
+            "theorem add_id (x y : Nat) : x + y = x + y := by\n"
+            "  have h : x + y = x + y := rfl\n"
+            "  exact h\n"
+        )
+        alpha_src = (
+            "import Init\n"
+            "theorem add_id (veryLongFirstBinder veryLongSecondBinder : Nat) : "
+            "veryLongFirstBinder + veryLongSecondBinder = veryLongFirstBinder + veryLongSecondBinder := by\n"
+            "  have veryLongLocalHypothesis : "
+            "veryLongFirstBinder + veryLongSecondBinder = veryLongFirstBinder + veryLongSecondBinder := rfl\n"
+            "  exact veryLongLocalHypothesis\n"
+        )
+        comment_src = (
+            "/- outer /- nested -/ comment -/\n"
+            "import Init\n"
+            "/-! Module doc -/\n"
+            "-- Line comment\n"
+            "/-- Docstring -/\n"
+            "theorem   add_id  (x y : Nat) : x + y = x + y := by\n"
+            "  have h : x + y = x + y := rfl\n"
+            "  exact h\n"
+        )
+        notation_src = (
+            "import Init\n"
+            "variable (x y : Nat)\n"
+            "local infix:50 \" ≋ \" => fun (a b : Nat) => a + b = a + b\n"
+            "theorem add_id : x ≋ y := by\n"
+            "  have h : x ≋ y := rfl\n"
+            "  exact h\n"
+        )
+        results = {}
+        for label, src in (
+            ("base", base_src),
+            ("alpha", alpha_src),
+            ("comment", comment_src),
+            ("notation", notation_src),
+        ):
+            with tempfile.TemporaryDirectory() as td:
+                proj = Path(td)
+                targets = [{"name": "add_id"}] if label != "notation" else [{"name": "add_id"}]
+                res = verify_portfolio.verify_modules(
+                    {"StructMod": src.encode("utf-8")},
+                    audited_modules=["StructMod"],
+                    targets=targets,
+                    artifact_dir=proj / "ver",
+                    project_root=proj,
+                    use_lake_env=False,
+                )
+                self.assertEqual(res["status"], "verified", msg=f"{label}: {res}")
+                results[label] = res["metrics"]
+
+        b = results["base"]
+        for eq_label in ("alpha", "comment"):
+            self.assertEqual(results[eq_label]["module_lean_syntax_tokens"], b["module_lean_syntax_tokens"])
+            self.assertEqual(results[eq_label]["kernel_code_tokens"], b["kernel_code_tokens"])
+            self.assertEqual(results[eq_label]["alpha_kernel_dag_nodes"], b["alpha_kernel_dag_nodes"])
+            self.assertEqual(results[eq_label]["expr_nodes"], b["expr_nodes"])
+        self.assertGreaterEqual(results["notation"]["module_lean_syntax_tokens"], b["module_lean_syntax_tokens"])
+
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td)
+            nd_src = b"import Init\ntheorem nd_ok : 1 + 1 = 2 := by native_decide\n"
+            rej = verify_portfolio.verify_modules(
+                {"NdMod": nd_src},
+                audited_modules=["NdMod"],
+                targets=[{"name": "nd_ok"}],
+                artifact_dir=proj / "nd_ver",
+                project_root=proj,
+                use_lake_env=False,
+            )
+            self.assertEqual(rej["status"], "rejected")
+            self.assertTrue(
+                "Lean.ofReduceBool" in rej["failure"] or "Lean.trustCompiler" in rej["failure"],
+                msg=rej["failure"],
+            )
+
+    def test_v042_implicit_automation_macro_protection_and_compression_debt(self):
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "proj"
+            proj.mkdir()
+            mod_src = (
+                "def addLeft (a b : Nat) : Nat := a + b\n\n"
+                "@[simp]\n"
+                "theorem helper_simp (n : Nat) : addLeft 0 n = n := Nat.zero_add n\n\n"
+                "class HasTag (α : Type) where\n"
+                "  tag : α → Nat\n\n"
+                "instance instHasTagNat : HasTag Nat where\n"
+                "  tag n := addLeft 0 n\n\n"
+                "theorem helper_plain (n : Nat) : addLeft 0 n = n := by\n"
+                "  simp\n\n"
+                "theorem root_goal (n : Nat) : HasTag.tag n = n := by\n"
+                "  have h := helper_plain n\n"
+                "  simpa [HasTag.tag] using h\n"
+            )
+            (proj / "MacroDemo.lean").write_text(mod_src, encoding="utf-8")
+            an_dir = Path(td) / "an"
+            an_rep = compress_pipeline.analyze_local_portfolio(
+                {"MacroDemo": mod_src.encode("utf-8")},
+                audited_modules=["MacroDemo"],
+                targets=[{"name": "root_goal"}],
+                workdir=an_dir,
+                project_root=proj,
+                use_lake_env=False,
+            )
+            self.assertEqual(an_rep["status"], "analyzed", msg=an_rep)
+            cone = _common.read_json(an_dir / "cone-analysis.json")
+            self.assertIn("high_redundancy_declarations", cone)
+            self.assertIn("compound_tree_to_dag_log2", cone["declarations"][0])
+            macro_names = [m["display_name"] for m in cone["protected_implicit_macros"]]
+            self.assertIn("helper_simp", macro_names)
+            unroll_names = [u["display_name"] for u in cone["unroll_inline_candidates"]]
+            self.assertNotIn("helper_simp", unroll_names)
+            self.assertNotIn("instHasTagNat", unroll_names)
+            self.assertIn("helper_plain", unroll_names)
+
+            unroll_dir = Path(td) / "unroll"
+            urep = unroll_workbench.mechanical_pre_unroll(
+                an_dir,
+                unroll_dir,
+                project_root=proj,
+                use_lake_env=False,
+                prune_imports=False,
+            )
+            self.assertEqual(urep["status"], "unrolled")
+            inlined_names = [x["name"] for x in urep["inlined_declarations"]]
+            self.assertIn("helper_plain", inlined_names)
+            self.assertNotIn("helper_simp", inlined_names)
+            unrolled_src = (unroll_dir / "unrolled" / "MacroDemo.lean").read_text(encoding="utf-8")
+            self.assertIn("@[simp]\ntheorem helper_simp", unrolled_src)
+            self.assertIn("have helper_plain", unrolled_src)
+
+    def test_v042_cleanroom_splice_incremental_imports_and_export_study_dag(self):
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "proj"
+            proj.mkdir()
+            base_src = (
+                "import Init.Data.Nat.Gcd\n\n"
+                "def keepDef (n : Nat) : Nat := n\n\n"
+                "private theorem old_a : True := trivial\n\n"
+                "private theorem old_b : True := old_a\n\n"
+                "theorem exit_thm (n : Nat) : keepDef n = n := by\n"
+                "  have _ := old_b\n"
+                "  rfl\n\n"
+                "theorem root_goal (n : Nat) : keepDef n = n := exit_thm n\n"
+            )
+            (proj / "SpliceDemo.lean").write_text(base_src, encoding="utf-8")
+
+            an_dir = Path(td) / "an"
+            an_rep = compress_pipeline.analyze_local_portfolio(
+                {"SpliceDemo": base_src.encode("utf-8")},
+                audited_modules=["SpliceDemo"],
+                targets=[{"name": "root_goal"}],
+                workdir=an_dir,
+                project_root=proj,
+                use_lake_env=False,
+            )
+            self.assertEqual(an_rep["status"], "analyzed", msg=an_rep)
+            cone = _common.read_json(an_dir / "cone-analysis.json")
+            c_id = cone["dissolvable_abstraction_clusters"][0]["id"]
+
+            cr_dir = Path(td) / "cr"
+            manifest = unroll_workbench.materialize_cleanroom_challenge(an_dir, cr_dir, cluster_id=c_id)
+            self.assertIn("Init.Data.Nat.Gcd", manifest["scaffold_imports"])
+            self.assertGreater(manifest["old_cluster_syntax_tokens"], 0)
+            self.assertEqual(manifest["old_cluster_alpha_dag_nodes"], manifest["old_cluster_expr_nodes"])
+
+            # Trimmed base_source_dir already dropped unused `import Init.Data.Nat.Gcd`.
+            trimmed_base_dir = Path(td) / "trimmed_base"
+            trimmed_base_dir.mkdir()
+            trimmed_src = "\n".join(
+                ln for ln in base_src.splitlines() if not ln.startswith("import Init.Data.Nat.Gcd")
+            ) + "\n"
+            (trimmed_base_dir / "SpliceDemo.lean").write_text(trimmed_src, encoding="utf-8")
+
+            # Clean-room solver keeps scaffold `import Init.Data.Nat.Gcd` unused and writes direct `rfl`.
+            cr_file = Path(manifest["cleanroom_file"])
+            cr_file.write_text(cr_file.read_text(encoding="utf-8").replace(":= by\n  sorry", ":= rfl"), encoding="utf-8")
+
+            sp_dir = Path(td) / "spliced_trimmed"
+            srep = unroll_workbench.splice_cleanroom_solution(
+                cr_dir / "splice-manifest.json",
+                Path(manifest["cleanroom_root"]),
+                trimmed_base_dir,
+                sp_dir,
+                project_root=proj,
+                use_lake_env=False,
+            )
+            self.assertEqual(srep["status"], "spliced")
+            self.assertEqual(srep["added_imports"], [])
+            self.assertEqual(srep["restored_scaffold_imports"], [])
+            self.assertNotIn("import Init.Data.Nat.Gcd", Path(srep["spliced_file"]).read_text(encoding="utf-8"))
+
+            # If clean-room solver introduces a genuinely new import, splice merges it cleanly.
+            cr_new_imp = cr_file.read_text(encoding="utf-8").replace(
+                "import Init.Data.Nat.Gcd\n", "import Init.Data.Nat.Gcd\nimport Init.Data.Nat.Basic\n"
+            )
+            cr_file.write_text(cr_new_imp, encoding="utf-8")
+            sp_new_dir = Path(td) / "spliced_with_new_imp"
+            srep_new = unroll_workbench.splice_cleanroom_solution(
+                cr_dir / "splice-manifest.json",
+                Path(manifest["cleanroom_root"]),
+                trimmed_base_dir,
+                sp_new_dir,
+                project_root=proj,
+                use_lake_env=False,
+            )
+            self.assertEqual(srep_new["status"], "spliced")
+            self.assertEqual(srep_new["added_imports"], ["Init.Data.Nat.Basic"])
+            self.assertIn("import Init.Data.Nat.Basic", Path(srep_new["spliced_file"]).read_text(encoding="utf-8"))
+
+            # export-study emits kernel-dag-by-module.json directly consumable by maam.precompression.compare_study
+            run_dir = Path(td) / "export_run"
+            (run_dir / "baseline").mkdir(parents=True)
+            (run_dir / "compressed").mkdir(parents=True)
+            (run_dir / "baseline" / "Solo.lean").write_text(
+                "theorem solve : True := by\n  have h : True := trivial\n  exact h\n", encoding="utf-8"
+            )
+            (run_dir / "compressed" / "Solo.lean").write_text(
+                "theorem solve : True := trivial\n", encoding="utf-8"
+            )
+            b_blob = (run_dir / "baseline" / "Solo.lean").read_bytes()
+            c_blob = (run_dir / "compressed" / "Solo.lean").read_bytes()
+            receipt = {
+                "schema_version": 1,
+                "skill": "compress-lean-proofs",
+                "skill_version": _common.SKILL_VERSION,
+                "study_id": "v042-dag-handoff",
+                "status": "compressed_verified",
+                "background_modules": [],
+                "targets": ["solve"],
+                "selected_route": "tier1-local",
+                "selected_audited_modules": ["Solo"],
+                "attempts": {"baseline": {"audited_modules": ["Solo"]}},
+                "baseline_metrics": {"by_module": {"Solo": {"alpha_kernel_dag_nodes": 40, "expr_nodes": 40}}},
+                "compressed_metrics": {"by_module": {"Solo": {"alpha_kernel_dag_nodes": 12, "expr_nodes": 12}}},
+                "baseline_files": {"Solo": {"path": "Solo.lean", "sha256": _common.sha256_bytes(b_blob)}},
+                "compressed_files": {"Solo": {"path": "Solo.lean", "sha256": _common.sha256_bytes(c_blob)}},
+            }
+            rpath = _common.write_json(run_dir / "compression-receipt.json", receipt)
+            study_dir = Path(td) / "study_out"
+            compress_pipeline.export_maam_study(rpath, study_dir)
+            dag_map = _common.read_json(study_dir / "kernel-dag-by-module.json")
+            self.assertEqual(dag_map["Historical.Solo"], 40)
+            self.assertEqual(dag_map["Prepared.Solo"], 12)
+            rep = compare_study(study_dir / "study.json", kernel_dag_by_module=dag_map)
+            self.assertIn("alpha_kernel_dag_nodes", rep["metrics"])
+            self.assertGreater(
+                rep["metrics"]["alpha_kernel_dag_nodes"]["optional_adoption"]["attribution"]["old_tool_preparation_saving"],
+                0,
+            )
 
 
 if __name__ == "__main__":

@@ -4,7 +4,8 @@
 import Lean
 
 open Lean Meta
-set_option maxRecDepth 10000
+set_option maxRecDepth 1000000
+set_option maxHeartbeats 0
 
 namespace CompressVerify
 
@@ -70,30 +71,122 @@ partial def normalizeExpr : Expr → Expr
 def typeKey (e : Expr) : String :=
   (repr (normalizeExpr e)).pretty
 
-def exprStats (root : Expr) : Except String (Nat × List Name) := do
+def exprChildren : Expr → Array Expr
+  | .app f x => #[f, x]
+  | .lam _ t b _ | .forallE _ t b _ => #[t, b]
+  | .letE _ t v b _ => #[t, v, b]
+  | .mdata _ x | .proj _ _ x => #[x]
+  | _ => #[]
+
+def natLog2Float (n : Nat) : Float :=
+  if n == 0 then 0.0
+  else
+    let b := n.log2
+    let shift := if b > 48 then b - 48 else 0
+    let top := n >>> shift
+    Float.ofNat shift + (Float.log (Float.ofNat top) / Float.log 2.0)
+
+def alphaNorm (root : Expr) : Expr := Id.run do
   let mut seen : Std.HashSet ExprStructEq := {}
-  let mut pending := #[root]
-  let mut uniqueNodes := 0
-  let mut names : Std.HashSet Name := {}
+  let mut pending : Array (Expr × Bool) := #[(root, false)]
+  let mut order : Array Expr := #[]
   while !pending.isEmpty do
-    let e := pending.back!
+    let (e, finish) := pending.back!
     pending := pending.pop
-    if seen.contains ⟨e⟩ then continue
-    seen := seen.insert ⟨e⟩
+    if finish then
+      order := order.push e
+    else if !(seen.contains ⟨e⟩) then
+      seen := seen.insert ⟨e⟩
+      pending := pending.push (e, true)
+      for child in exprChildren e do
+        pending := pending.push (child, false)
+  let mut memo : Std.HashMap ExprStructEq Expr := {}
+  for e in order do
+    let norm := match e with
+      | .mdata _ x => memo.getD ⟨x⟩ x
+      | .app f x => .app (memo.getD ⟨f⟩ f) (memo.getD ⟨x⟩ x)
+      | .lam _ t b bi => .lam .anonymous (memo.getD ⟨t⟩ t) (memo.getD ⟨b⟩ b) bi
+      | .forallE _ t b bi => .forallE .anonymous (memo.getD ⟨t⟩ t) (memo.getD ⟨b⟩ b) bi
+      | .letE _ t v b nd =>
+        .letE .anonymous (memo.getD ⟨t⟩ t) (memo.getD ⟨v⟩ v) (memo.getD ⟨b⟩ b) nd
+      | .proj s i x => .proj s i (memo.getD ⟨x⟩ x)
+      | other => other
+    memo := memo.insert ⟨e⟩ norm
+  return memo.getD ⟨root⟩ root
+
+structure AlphaDagStats where
+  uniqueNodes : Nat
+  compoundUniqueNodes : Nat
+  treeToDagLog2 : Float
+  compoundTreeToDagLog2 : Float
+  directConsts : List Name
+
+def alphaExprDagStats (root : Expr) : AlphaDagStats := Id.run do
+  let norm := alphaNorm root
+  let mut seen : Std.HashSet ExprStructEq := {}
+  let mut pending : Array (Expr × Bool) := #[(norm, false)]
+  let mut order : Array Expr := #[]
+  while !pending.isEmpty do
+    let (e, finish) := pending.back!
+    pending := pending.pop
+    if finish then
+      order := order.push e
+    else if !(seen.contains ⟨e⟩) then
+      seen := seen.insert ⟨e⟩
+      pending := pending.push (e, true)
+      for child in exprChildren e do
+        pending := pending.push (child, false)
+  let mut uniqueNodes : Nat := 0
+  let mut compoundUniqueNodes : Nat := 0
+  let mut consts : Std.HashSet Name := {}
+  let mut treeMemo : Std.HashMap ExprStructEq Nat := {}
+  let mut compTreeMemo : Std.HashMap ExprStructEq Nat := {}
+  for e in order do
+    uniqueNodes := uniqueNodes + 1
+    let mut tSize : Nat := 1
+    let mut cSize : Nat := 0
     match e with
-    | .mdata _ value => pending := pending.push value
-    | _ =>
-      uniqueNodes := uniqueNodes + 1
-      match e with
-      | .const name _ => names := names.insert name
-      | .app f x => pending := pending.push f |>.push x
-      | .lam _ type body _ | .forallE _ type body _ =>
-        pending := pending.push type |>.push body
-      | .letE _ type value body _ =>
-        pending := pending.push type |>.push value |>.push body
-      | .proj _ _ value => pending := pending.push value
-      | _ => pure ()
-  return (uniqueNodes, names.toList)
+    | .const n _ =>
+      consts := consts.insert n
+    | .app f x =>
+      compoundUniqueNodes := compoundUniqueNodes + 1
+      tSize := 1 + treeMemo.getD ⟨f⟩ 1 + treeMemo.getD ⟨x⟩ 1
+      cSize := 1 + compTreeMemo.getD ⟨f⟩ 0 + compTreeMemo.getD ⟨x⟩ 0
+    | .lam _ t b _ | .forallE _ t b _ =>
+      compoundUniqueNodes := compoundUniqueNodes + 1
+      tSize := 1 + treeMemo.getD ⟨t⟩ 1 + treeMemo.getD ⟨b⟩ 1
+      cSize := 1 + compTreeMemo.getD ⟨t⟩ 0 + compTreeMemo.getD ⟨b⟩ 0
+    | .letE _ t v b _ =>
+      compoundUniqueNodes := compoundUniqueNodes + 1
+      tSize := 1 + treeMemo.getD ⟨t⟩ 1 + treeMemo.getD ⟨v⟩ 1 + treeMemo.getD ⟨b⟩ 1
+      cSize := 1 + compTreeMemo.getD ⟨t⟩ 0 + compTreeMemo.getD ⟨v⟩ 0 + compTreeMemo.getD ⟨b⟩ 0
+    | .proj _ _ x =>
+      compoundUniqueNodes := compoundUniqueNodes + 1
+      tSize := 1 + treeMemo.getD ⟨x⟩ 1
+      cSize := 1 + compTreeMemo.getD ⟨x⟩ 0
+    | _ => pure ()
+    treeMemo := treeMemo.insert ⟨e⟩ tSize
+    compTreeMemo := compTreeMemo.insert ⟨e⟩ cSize
+  let totalTree := treeMemo.getD ⟨norm⟩ 1
+  let totalCompTree := compTreeMemo.getD ⟨norm⟩ 0
+  let tRatio :=
+    if uniqueNodes == 0 || totalTree <= uniqueNodes then 0.0
+    else natLog2Float totalTree - natLog2Float uniqueNodes
+  let cRatio :=
+    if compoundUniqueNodes == 0 || totalCompTree <= compoundUniqueNodes then 0.0
+    else natLog2Float totalCompTree - natLog2Float compoundUniqueNodes
+  return {
+    uniqueNodes,
+    compoundUniqueNodes,
+    treeToDagLog2 := tRatio,
+    compoundTreeToDagLog2 := cRatio,
+    directConsts := consts.toList,
+  }
+
+def isPartialDefStub (env : Environment) (name : Name) (info : ConstantInfo) : Bool :=
+  match info with
+  | .opaqueInfo _ => (env.find? (name ++ `_unsafe_rec)).isSome
+  | _ => false
 
 def kindOf (info : ConstantInfo) : String :=
   match info with
@@ -121,11 +214,22 @@ def uniquePositions (a : Array Nat) : Array Nat := Id.run do
     if result.back? != some p then result := result.push p
   return result
 
-def countSourceTokens (env : Environment) (path text : String) : IO Nat := do
+def hasLocalModifier (cmd : Syntax) : Bool :=
+  if h : 2 < cmd.getArgs.size then
+    let attrKind := cmd.getArgs[2]
+    attrKind.getKind == `Lean.Parser.Term.attrKind &&
+      attrKind.getArgs.any fun arg =>
+        arg.getKind == `Lean.Parser.Term.local ||
+        arg.getArgs.any (·.getKind == `Lean.Parser.Term.local)
+  else
+    false
+
+def countSourceTokens (env : Environment) (path text : String) : IO (Nat × Nat × Nat) := do
   let inputCtx := Parser.mkInputContext text path
   let (header, initial, messages) ← Parser.parseHeader inputCtx
   if messages.hasErrors then
     throw <| IO.userError s!"source header failed to parse: {path}"
+  let headerStarts := uniquePositions (leaves header)
   let action : Lean.Elab.Frontend.FrontendM (Array Syntax) := do
     let mut commands := #[]
     repeat
@@ -142,9 +246,13 @@ def countSourceTokens (env : Environment) (path text : String) : IO Nat := do
       Lean.Elab.Frontend.setMessages {}
       commands := commands.push cmd
       let kind := cmd.getKind.toString
+      let localSyntax :=
+        (kind.endsWith ".notation" || kind.endsWith ".mixfix" || kind.endsWith ".syntax") &&
+        hasLocalModifier cmd
       if ["Lean.Parser.Command.namespace", "Lean.Parser.Command.section",
           "Lean.Parser.Command.noncomputableSection", "Lean.Parser.Command.end",
-          "Lean.Parser.Command.open", "Lean.Parser.Command.set_option"].contains kind then
+          "Lean.Parser.Command.open", "Lean.Parser.Command.set_option"].contains kind ||
+          localSyntax then
         Lean.Elab.Frontend.elabCommandAtFrontend cmd
         Lean.Elab.Frontend.setMessages {}
       if Parser.isTerminalCommand cmd then break
@@ -153,8 +261,9 @@ def countSourceTokens (env : Environment) (path text : String) : IO Nat := do
     return commands
   let (commands, _) ← (action.run { inputCtx }).run
     { commandState := Lean.Elab.Command.mkState env {} {}, parserState := initial, cmdPos := 0 }
-  let starts := uniquePositions <| commands.foldl (fun a cmd => a ++ leaves cmd) (leaves header)
-  return starts.size
+  let cmdStarts := uniquePositions <| commands.foldl (fun a cmd => a ++ leaves cmd) #[]
+  let allStarts := uniquePositions (headerStarts ++ cmdStarts)
+  return (headerStarts.size, cmdStarts.size, allStarts.size)
 
 def isDeclaredAssumption (cfg : Config) (axName modName : String) : Bool :=
   (cfgDeclaredAssumptionAxioms cfg).contains axName ||
@@ -446,14 +555,17 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
     if !preserved then
       allGoalsPreserved := false
 
-    let (sigNodes, sigRefs) ← IO.ofExcept (exprStats info.type)
-    allTargetSigSeeds := allTargetSigSeeds ++ sigRefs
-    let (bodyNodes, directRefs) ← match info.value? (allowOpaque := true) with
-      | some v => IO.ofExcept (exprStats v)
+    let sigStats := alphaExprDagStats info.type
+    let sigNodes := sigStats.uniqueNodes
+    allTargetSigSeeds := allTargetSigSeeds ++ sigStats.directConsts
+    let (bodyNodes, bodyCompNodes, bodyCompLog2, directRefs) ← match info.value? (allowOpaque := true) with
+      | some v =>
+        let bs := alphaExprDagStats v
+        pure (bs.uniqueNodes, bs.compoundUniqueNodes, bs.compoundTreeToDagLog2, bs.directConsts)
       | none =>
         allGoalsPreserved := false
         failureReasons := failureReasons ++ ["target has no proof value"]
-        pure (0, [])
+        pure (0, 0, 0.0, [])
 
     let reach := reachableFromScoped env [tName] canReachAuditedMods
     perTargetReach := perTargetReach ++ [(target.name, reach)]
@@ -474,6 +586,10 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
       ("failure_reasons", toJson failureReasons),
       ("signature_expr_nodes", toJson sigNodes),
       ("proof_expr_nodes", toJson bodyNodes),
+      ("signature_alpha_dag_nodes", toJson sigNodes),
+      ("proof_alpha_dag_nodes", toJson bodyNodes),
+      ("proof_compound_expr_nodes", toJson bodyCompNodes),
+      ("proof_compound_tree_to_dag_log2", toJson bodyCompLog2),
       ("direct_proof_dependencies", toJson (directRefs.map Name.toString |>.mergeSort (· < ·))),
       ("reachable_audited_declarations", toJson reachedAudited)]
 
@@ -533,10 +649,14 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
 
   for (name, info) in sortedConstants do
     let mod := moduleOf env name
-    let (sigNodes, sigRefs) ← IO.ofExcept (exprStats info.type)
-    let (valNodes, valRefs) ← match info.value? (allowOpaque := true) with
-      | some v => IO.ofExcept (exprStats v)
-      | none => pure (0, [])
+    let sigStats := alphaExprDagStats info.type
+    let sigNodes := sigStats.uniqueNodes
+    let sigRefs := sigStats.directConsts
+    let valStatsOpt := (info.value? (allowOpaque := true)).map alphaExprDagStats
+    let valNodes := valStatsOpt.map (·.uniqueNodes) |>.getD 0
+    let valCompNodes := valStatsOpt.map (·.compoundUniqueNodes) |>.getD 0
+    let valCompLog2 := valStatsOpt.map (·.compoundTreeToDagLog2) |>.getD 0.0
+    let valRefs := valStatsOpt.map (·.directConsts) |>.getD []
     let prev := moduleNodes.getD mod 0
     moduleNodes := moduleNodes.insert mod (prev + sigNodes + valNodes)
     let reachedBy := (perTargetReach.filter fun (_, r) => r.contains name).map (·.1)
@@ -578,13 +698,19 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
       ("name", toJson name.toString),
       ("display_name", toJson (displayDeclName name)),
       ("is_private", toJson (isPrivateName name)),
+      ("is_partial_def", toJson (isPartialDefStub env name info)),
       ("module", toJson mod),
       ("kind", toJson (kindOf info)),
       ("role", toJson role),
       ("type_key", toJson (typeKey info.type)),
       ("expr_nodes", toJson (sigNodes + valNodes)),
+      ("alpha_kernel_dag_nodes", toJson (sigNodes + valNodes)),
       ("signature_expr_nodes", toJson sigNodes),
       ("value_expr_nodes", toJson valNodes),
+      ("signature_alpha_dag_nodes", toJson sigNodes),
+      ("value_alpha_dag_nodes", toJson valNodes),
+      ("value_compound_expr_nodes", toJson valCompNodes),
+      ("compound_tree_to_dag_log2", toJson valCompLog2),
       ("return_shape", toJson retShape),
       ("return_arity", toJson retArity),
       ("used_projections", toJson usedProj),
@@ -602,12 +728,16 @@ def audit (env : Environment) (cfg : Config) : IO Json := do
   let mut sourceRows : Array Json := #[]
   for src in cfgSources cfg do
     let text ← IO.FS.readFile src.path
-    let tokens ← countSourceTokens env src.path text
+    let (hdrToks, codeToks, allToks) ← countSourceTokens env src.path text
+    let modDag := moduleNodes.getD src.moduleName 0
     sourceRows := sourceRows.push <| Json.mkObj [
       ("module", toJson src.moduleName),
-      ("source_tokens", toJson tokens),
+      ("module_code_tokens", toJson codeToks),
+      ("header_tokens", toJson hdrToks),
+      ("source_tokens", toJson allToks),
       ("source_utf8_bytes", toJson text.utf8ByteSize),
-      ("expr_nodes", toJson (moduleNodes.getD src.moduleName 0))]
+      ("alpha_kernel_dag_nodes", toJson modDag),
+      ("expr_nodes", toJson modDag)]
 
   let cleanAxioms := untrackedOrSorry.isEmpty && unsafeDeps.isEmpty
   return Json.mkObj [

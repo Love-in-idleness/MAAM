@@ -75,15 +75,17 @@ _TRY_THIS_EXACT_RE = re.compile(
 
 def _select_key(route: dict, mode: str, *, baseline_tokens: int | None = None):
     m = route["metrics"]
+    tok = m.get("module_lean_syntax_tokens", m["source_tokens"])
+    dag = m.get("alpha_kernel_dag_nodes", m["expr_nodes"])
     if mode == "fast":
-        return (m["compile_seconds"], m["source_tokens"], m["source_utf8_bytes"])
+        return (m["compile_seconds"], tok, dag, m["source_utf8_bytes"])
     if mode == "modular":
         # Prefer verified cross-target shared routes only when they do not bloat tokens beyond baseline.
-        within_budget = baseline_tokens is None or m["source_tokens"] <= baseline_tokens
+        within_budget = baseline_tokens is None or tok <= baseline_tokens
         has_shared = 0 if (route.get("verified_shared_reused") and within_budget) else 1
-        return (has_shared, m["source_tokens"], m["expr_nodes"], m["source_utf8_bytes"])
+        return (has_shared, tok, dag, m["source_utf8_bytes"])
     # Default: compact
-    return (m["source_tokens"], m["source_utf8_bytes"], m["expr_nodes"])
+    return (tok, dag, m["source_utf8_bytes"])
 
 
 def _extract_try_this_term(attempt_dir: Path) -> str | None:
@@ -506,7 +508,7 @@ def run_compression(
     current_res = baseline
     current_sources = dict(sources)
     current_audited = list(audited_modules)
-    baseline_tokens = baseline["metrics"]["source_tokens"]
+    baseline_tokens = baseline["metrics"].get("module_lean_syntax_tokens", baseline["metrics"]["source_tokens"])
 
     # ---- Tier 1A: Dead declaration tree-shaking ----
     target_names = {t["name"] for t in baseline["audit"]["targets"]}
@@ -996,6 +998,14 @@ def run_compression(
         "baseline_metrics": b_met,
         "compressed_metrics": c_met,
         "delta": {
+            "module_lean_syntax_tokens_saved": (
+                b_met.get("module_lean_syntax_tokens", b_met["source_tokens"])
+                - c_met.get("module_lean_syntax_tokens", c_met["source_tokens"])
+            ),
+            "alpha_kernel_dag_nodes_saved": (
+                b_met.get("alpha_kernel_dag_nodes", b_met["expr_nodes"])
+                - c_met.get("alpha_kernel_dag_nodes", c_met["expr_nodes"])
+            ),
             "source_tokens_saved": b_met["source_tokens"] - c_met["source_tokens"],
             "source_utf8_bytes_saved": b_met["source_utf8_bytes"] - c_met["source_utf8_bytes"],
             "zlib_9_bytes_saved": b_met["zlib_9_bytes"] - c_met["zlib_9_bytes"],
@@ -1147,6 +1157,25 @@ def export_maam_study(
         "routes": routes,
     }
     write_json(out / "study.json", study)
+
+    # Export per-module alpha_kernel_dag_nodes when complete coverage is available in the receipt.
+    kernel_dag_by_mod: dict[str, int] = {}
+    base_by_mod = receipt.get("baseline_metrics", {}).get("by_module", {})
+    comp_by_mod = receipt.get("compressed_metrics", {}).get("by_module", {})
+    for mod in base_audited:
+        row = base_by_mod.get(mod)
+        if isinstance(row, dict) and ("alpha_kernel_dag_nodes" in row or "expr_nodes" in row):
+            kernel_dag_by_mod[f"Historical.{mod}"] = int(row.get("alpha_kernel_dag_nodes", row["expr_nodes"]))
+    for mod in comp_audited:
+        row = comp_by_mod.get(mod)
+        if isinstance(row, dict) and ("alpha_kernel_dag_nodes" in row or "expr_nodes" in row):
+            kernel_dag_by_mod[f"Prepared.{mod}"] = int(row.get("alpha_kernel_dag_nodes", row["expr_nodes"]))
+    if cand_mods == ["CandidatePlaceholder"]:
+        kernel_dag_by_mod["CandidatePlaceholder"] = 0
+    required_route_mods = {m for r in routes for m in r["modules"]} | set(cand_mods)
+    if kernel_dag_by_mod and required_route_mods <= set(kernel_dag_by_mod):
+        write_json(out / "kernel-dag-by-module.json", kernel_dag_by_mod)
+
     return study
 
 

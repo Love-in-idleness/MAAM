@@ -50,12 +50,15 @@ Pick an explicit target edition before refactoring:
 - **`readable`:** Clear mathematical structure, meaningful shared local lemmas,
   concise proofs without opaque tactic golf (`--edition readable` disables
   automated `by grind` collapse). **Preserve existing public declaration
-  docstrings (`/-- ... -/`)** — never strip public docs to game raw UTF-8 bytes;
-  optimize genuine code complexity (`source_tokens`, `expr_nodes`, and
-  `code_only_zlib_9_bytes`).
-- **`compact` (default):** Minimal total source tokens, UTF-8 bytes, compressed
-  bytes, and kernel DAG nodes—aggressively inline thin wrappers and allow
-  verified `by grind` / `by grind [h...]` collapse.
+  docstrings (`/-- ... -/`)** — never strip public docs; optimize genuine
+  structural complexity (**`module_lean_syntax_tokens`** and strict
+  **`alpha_kernel_dag_nodes`** / `expr_nodes`, with `code_only_zlib_9_bytes`
+  retained as secondary legacy telemetry).
+- **`compact` (default):** Minimal `module_lean_syntax_tokens`, strict
+  `alpha_kernel_dag_nodes`, and UTF-8 / compressed byte sizes—aggressively
+  inline thin wrappers and allow verified `by grind` / `by grind [h...]`
+  collapse (never `native_decide`, which triggers `Lean.ofReduceBool`
+  rejection).
 - **`fast`:** Minimize `compile_seconds`, trim imports, avoid heavy search
   tactics, and pin `simp only [...]`.
 
@@ -87,6 +90,7 @@ compiles in isolation, and writes four key files into `--workdir`:
   - `weaken_interface_candidates`: `And` lemmas where only `.1` or `.2` is projected, `Iff` lemmas where only `.mp` or `.mpr` is used, and `structure`s with unused fields;
   - `unroll_inline_candidates`: single-caller (`in_degree == 1`) or thin-wrapper `open_intermediate` lemmas and `def`s;
   - `shared_core_keepers` & `intra_module_reroll_candidates`: small cross-cluster utility lemmas (never dissolvable `def` layers) and repeated local `have` clusters.
+  - `protected_implicit_macros` & `high_redundancy_declarations`: `@[simp]`, `instance`, `@[ext]`, `@[grind]`, `@[aesop]`, `@[norm_cast]`, `@[push_cast]` helpers protected from mechanical inlining/deletion, plus declarations with high compound tree-to-DAG redundancy (`compound_tree_to_dag_log2`).
 - `slice.md` — **compact 1-page executive map** (no duplicated code bloat) showing the frozen contract, dissolvable clusters `C1..Ck`, dead branches, over-strong interfaces, and single-caller unroll sites with exact line ranges.
 
 ### Stage 1: Mechanical Unroll & Boundary-Dissolution (`unroll` + Agent)
@@ -163,9 +167,9 @@ full kernel equivalence auditing:
 3. **Stop-Loss / Diminishing-Returns Rule:** Once all dead branches, over-strong
    interfaces, heavy exclusive bottlenecks, redundant imports, and obvious shared
    helpers are resolved, **stop polishing** as soon as an additional pass yields
-   `< 2%` reduction in both `source_tokens` and `expr_nodes` (or after at most 2
-   targeted polish passes). Do not burn dozens of steps micro-golfing single
-   tactic lines.
+   `< 2%` reduction in both `module_lean_syntax_tokens` (`source_tokens`) and
+   `alpha_kernel_dag_nodes` (`expr_nodes`) (or after at most 2 targeted polish
+   passes). Do not burn dozens of steps micro-golfing single tactic lines.
 
 ### Stage 2: Mechanical Cleanup Pre/Post-Pass (`run`, Optional)
 
@@ -209,14 +213,14 @@ recording:
 - `weakened_or_retyped_intermediates` (changed intermediate signatures);
 - `reproved_declarations` & newly `introduced_helpers` (with caller counts);
 - `dropped_imports` / `added_imports`, `docstrings_before` / `docstrings_after` /
-  `docstrings_dropped`, and exact deltas in `source_tokens`, UTF-8 bytes,
-  `zlib-9`, `bzip2-9`, **comment-stripped (`code_only_*`) bytes / `zlib-9`**,
-  and kernel DAG `expr_nodes`.
+  `docstrings_dropped`, and exact deltas in **`module_lean_syntax_tokens`**,
+  strict **`alpha_kernel_dag_nodes`** (`expr_nodes`), `source_tokens`, UTF-8
+  bytes, `zlib-9`, `bzip2-9`, and legacy comment-stripped (`code_only_*`) sizes.
 
 Only accept the result when `verify` exits `0` (`status == "verified"`,
-`all_goals_preserved == true`, `clean_kernel_axioms == true`). If the target
-repository uses strict Lake lint flags (e.g. `warningAsError = true`), also
-confirm `lake build <Module>` passes cleanly.
+`all_goals_preserved == true`, `clean_kernel_axioms == true`, zero `native_decide`
+/ `Lean.ofReduceBool`). If the target repository uses strict Lake lint flags
+(e.g. `warningAsError = true`), also confirm `lake build <Module>` passes cleanly.
 
 ### Stage 4: Read-Only Handoff to Evaluation Pipelines (`export-study`, Optional)
 
@@ -229,7 +233,9 @@ python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py export-study 
   --output-dir /tmp/maam-study-handoff
 ```
 
-See [handoff-schema.md](references/handoff-schema.md) for output schemas.
+When verified per-module DAG metrics are available in `receipt`, `export-study`
+also emits sibling `kernel-dag-by-module.json`, which MAAM v2.1 consumes directly
+via `compare_study(..., kernel_dag_by_module=...)`. See [handoff-schema.md](references/handoff-schema.md) for output schemas.
 
 ## Grouped Worker Mode (Isolated Request)
 

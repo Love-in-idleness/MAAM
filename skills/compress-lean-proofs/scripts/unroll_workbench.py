@@ -25,8 +25,10 @@ import re
 
 from _common import (
     CompressionError,
+    count_lean_module_tokens,
     module_to_relpath,
     read_json,
+    scan_imports,
     write_json,
 )
 from tree_shake import (
@@ -425,7 +427,17 @@ def mechanical_pre_unroll(
             end -= 1
         return start, end
 
+    protected_macro_names = {
+        m["name"] for m in cone.get("protected_implicit_macros", [])
+    } | {
+        m["display_name"] for m in cone.get("protected_implicit_macros", [])
+    }
+    implicit_attr_re = re.compile(r"@\[[^\]]*\b(?:simp|ext|grind|instance|aesop|norm_cast|push_cast)\b[^\]]*\]")
+
     for u in eligible[:max_inlines]:
+        if u["name"] in protected_macro_names or u["display_name"] in protected_macro_names:
+            report["skipped_inlines"].append({"name": u["display_name"], "reason": "implicit_automation_macro"})
+            continue
         mod = u["module"]
         callee_short = _short_name(u["display_name"])
         caller_short = _short_name(u["callers"][0]["display_name"])
@@ -434,6 +446,12 @@ def mechanical_pre_unroll(
         u_span = _find_decl_span_by_name(txt, caller_short)
         if not c_span or not u_span:
             report["skipped_inlines"].append({"name": u["display_name"], "reason": "span_not_found"})
+            continue
+        src_lines_mod = txt.splitlines()
+        prefix_idx = max(0, c_span[0] - 6)
+        prefix_text = "\n".join(src_lines_mod[prefix_idx : c_span[0]])
+        if implicit_attr_re.search(prefix_text):
+            report["skipped_inlines"].append({"name": u["display_name"], "reason": "implicit_automation_macro"})
             continue
         inlined_txt = _inline_single_caller_lemma_text(
             txt,
@@ -1003,6 +1021,14 @@ def materialize_cleanroom_challenge(
     cr_challenge_path = work / "cleanroom-challenge.json"
     write_json(cr_challenge_path, cr_challenge, overwrite=True)
 
+    # Compute baseline syntax token count for the old cluster's source spans.
+    old_cluster_chunks: list[str] = []
+    for mr in target_cl.get("member_ranges", []):
+        s_ln, e_ln = mr.get("start_line"), mr.get("end_line")
+        if isinstance(s_ln, int) and isinstance(e_ln, int) and 1 <= s_ln <= e_ln <= len(src_lines):
+            old_cluster_chunks.append("\n".join(src_lines[s_ln - 1 : e_ln]))
+    old_cluster_syntax_tokens = count_lean_module_tokens("\n".join(old_cluster_chunks))["module_lean_syntax_tokens"]
+
     # Write spoiler-free CLEANROOM_TASK.md (NEVER mentions old helper names or old proof strategy!).
     exit_names_pretty = ", ".join(f"`{d.get('display_name', d['name'])}`" for d in exits_ordered)
     task_md = "\n".join(
@@ -1014,14 +1040,16 @@ def materialize_cleanroom_challenge(
             "",
             f"- **Target file:** `{module_to_relpath(mod).as_posix()}`",
             f"- **Target theorem(s):** {exit_names_pretty}",
-            f"- **Target budget to beat:** strictly fewer than **{target_cl['total_lines']} lines** and **{target_cl['total_expr_nodes']} kernel DAG nodes**.",
+            f"- **Target budget to beat:** strictly fewer than **{target_cl['total_lines']} lines**, "
+            f"**{old_cluster_syntax_tokens} syntax tokens**, and "
+            f"**{target_cl['total_expr_nodes']} alpha-kernel DAG nodes**.",
             "",
             "## Rules",
             "1. Do **NOT** modify any pinned definitions, types, or signatures above `-- === CLEAN-ROOM TARGET ... ===` "
-        "(you may add extra `import` lines at the top only if genuinely needed).",
+            "(you may add extra `import` lines at the top only if genuinely needed).",
             "2. Replace `sorry` inside the target theorem(s) with a clean, direct, human-readable proof using Lean 4 / Mathlib.",
             "3. You may add small `private lemma` helpers between the `CLEAN-ROOM TARGET` and `END CLEAN-ROOM TARGET` markers only if they genuinely simplify the proof.",
-            "4. No `sorry`, no custom axioms, no `by grind`; keep lines `<= 100` chars and pass `--strict-mathlib-linters` with zero warnings.",
+            "4. No `sorry`, no custom axioms, no `native_decide`, no `by grind`; keep lines `<= 100` chars and pass `--strict-mathlib-linters` with zero warnings.",
             "5. Verify against `cleanroom-challenge.json` using `compress_pipeline.py verify --strict-mathlib-linters --overwrite`.",
             "",
         ]
@@ -1042,10 +1070,13 @@ def materialize_cleanroom_challenge(
         "cleanroom_file": str(cleanroom_file),
         "cleanroom_challenge": str(cr_challenge_path),
         "task_md": str(task_md_path),
+        "scaffold_imports": scan_imports(cleanroom_text),
         "pinned_declarations": [d.get("display_name", d["name"]) for d in pinned_ordered],
         "exit_theorems": [d.get("display_name", d["name"]) for d in exits_ordered],
         "old_cluster_members": [m["display_name"] for m in target_cl["member_ranges"]],
         "old_cluster_lines": target_cl["total_lines"],
+        "old_cluster_syntax_tokens": old_cluster_syntax_tokens,
+        "old_cluster_alpha_dag_nodes": target_cl["total_expr_nodes"],
         "old_cluster_expr_nodes": target_cl["total_expr_nodes"],
     }
     manifest_path = work / "splice-manifest.json"
@@ -1065,8 +1096,6 @@ def splice_cleanroom_solution(
     strict_mathlib_linters: bool = False,
 ) -> dict:
     """Splice a verified Clean-Room proof back into the full module, removing all old cluster members."""
-    from _common import scan_imports as _scan_imports
-
     mpath = Path(manifest_path).resolve()
     manifest = read_json(mpath)
     mod = manifest["module"]
@@ -1090,85 +1119,104 @@ def splice_cleanroom_solution(
     if not extracted_block:
         raise CompressionError("extracted clean-room solution block is empty")
 
-    # Check for any extra imports introduced by the clean-room solution.
+    # Classify clean-room solution imports relative to scaffold_imports and base_source_dir.
     base_text = base_file.read_text(encoding="utf-8")
-    base_imps = set(_scan_imports(base_text))
-    sol_imps = _scan_imports(sol_text)
-    extra_imps = [imp for imp in sol_imps if imp not in base_imps]
+    base_imps = set(scan_imports(base_text))
+    sol_imps = scan_imports(sol_text)
+    if "scaffold_imports" in manifest:
+        scaffold_imps = set(manifest["scaffold_imports"])
+        newly_introduced_imps = [imp for imp in sol_imps if imp not in scaffold_imps and imp not in base_imps]
+        scaffold_only_imps = [imp for imp in sol_imps if imp in scaffold_imps and imp not in base_imps]
+    else:
+        newly_introduced_imps = [imp for imp in sol_imps if imp not in base_imps]
+        scaffold_only_imps = []
 
-    base_lines = base_text.splitlines()
-    if extra_imps:
-        # Insert extra imports right after the last existing import line.
-        last_imp_i = 0
-        for idx, ln in enumerate(base_lines):
-            if re.match(r"^\s*(?:(?:public|private|meta)\s+)*import(?:\s+all)?\s+\S+", ln):
-                last_imp_i = idx
-        ins_lines = [f"import {imp}" for imp in extra_imps]
-        base_lines = [*base_lines[: last_imp_i + 1], *ins_lines, *base_lines[last_imp_i + 1 :]]
-
-    # Remove every old cluster member and splice the extracted clean-room block at the first exit theorem.
     old_shorts = [_short_name(x) for x in manifest["old_cluster_members"]]
     exit_shorts = {_short_name(x) for x in manifest["exit_theorems"]}
     top_pat = re.compile(
         r"^(?:@\[|/--|/-!|-- \[EXCISED|private\s|public\s|protected\s|noncomputable\s|theorem\s|lemma\s|def\s|abbrev\s|structure\s|inductive\s|instance\s|section\b|end\b|namespace\b|open\b|variable\b|example\b)"
     )
 
-    spliced_inserted = False
-    removed_decls: list[str] = []
-    for short in old_shorts:
-        pat = re.compile(
-            rf"^(?:(?:private|public|protected|noncomputable)\s+)*(?:theorem|lemma|def|abbrev|structure|inductive|instance)\s+{re.escape(short)}\b"
-        )
-        found_i = None
-        for idx, ln in enumerate(base_lines):
-            if pat.match(ln):
-                found_i = idx
-                break
-        if found_i is None:
-            continue
-        del_s = found_i
-        while del_s > 0 and base_lines[del_s - 1].strip().startswith("@["):
-            del_s -= 1
-        if del_s > 0 and base_lines[del_s - 1].strip().endswith("-/"):
-            k = del_s - 1
-            while k >= 0 and not base_lines[k].strip().startswith("/-"):
-                k -= 1
-            if k >= 0 and base_lines[k].strip().startswith("/--"):
-                del_s = k
-        del_e = len(base_lines)
-        for idx in range(found_i + 1, len(base_lines)):
-            if top_pat.match(base_lines[idx]):
-                del_e = idx
-                break
-        while del_e > found_i + 1 and not base_lines[del_e - 1].strip():
-            del_e -= 1
-        if short in exit_shorts and not spliced_inserted:
-            base_lines[del_s:del_e] = extracted_block.splitlines()
-            spliced_inserted = True
-        else:
-            del base_lines[del_s:del_e]
-        removed_decls.append(short)
+    def _build_spliced(extra_imports: list[str]) -> tuple[str, list[str]]:
+        lines = base_text.splitlines()
+        if extra_imports:
+            last_imp_i = 0
+            for idx, ln in enumerate(lines):
+                if re.match(r"^\s*(?:(?:public|private|meta)\s+)*import(?:\s+all)?\s+\S+", ln):
+                    last_imp_i = idx
+            ins_lines = [f"import {imp}" for imp in extra_imports]
+            lines = [*lines[: last_imp_i + 1], *ins_lines, *lines[last_imp_i + 1 :]]
 
-    if not spliced_inserted:
-        raise CompressionError(f"failed to locate exit theorem(s) {sorted(exit_shorts)} in {base_file}")
+        spliced_inserted = False
+        removed: list[str] = []
+        for short in old_shorts:
+            pat = re.compile(
+                rf"^(?:(?:private|public|protected|noncomputable)\s+)*(?:theorem|lemma|def|abbrev|structure|inductive|instance)\s+{re.escape(short)}\b"
+            )
+            found_i = next((idx for idx, ln in enumerate(lines) if pat.match(ln)), None)
+            if found_i is None:
+                continue
+            del_s = found_i
+            while del_s > 0 and lines[del_s - 1].strip().startswith("@["):
+                del_s -= 1
+            if del_s > 0 and lines[del_s - 1].strip().endswith("-/"):
+                k = del_s - 1
+                while k >= 0 and not lines[k].strip().startswith("/-"):
+                    k -= 1
+                if k >= 0 and lines[k].strip().startswith("/--"):
+                    del_s = k
+            del_e = len(lines)
+            for idx in range(found_i + 1, len(lines)):
+                if top_pat.match(lines[idx]):
+                    del_e = idx
+                    break
+            while del_e > found_i + 1 and not lines[del_e - 1].strip():
+                del_e -= 1
+            if short in exit_shorts and not spliced_inserted:
+                lines[del_s:del_e] = extracted_block.splitlines()
+                spliced_inserted = True
+            else:
+                del lines[del_s:del_e]
+            removed.append(short)
 
-    spliced_text = re.sub(r"\n{3,}", "\n\n", "\n".join(base_lines).strip() + "\n")
+        if not spliced_inserted:
+            raise CompressionError(f"failed to locate exit theorem(s) {sorted(exit_shorts)} in {base_file}")
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(lines).strip() + "\n"), removed
+
     work = Path(workdir).resolve()
     work.mkdir(parents=True, exist_ok=True)
     spliced_root = work / "spliced"
     spliced_file = spliced_root / rel
     spliced_file.parent.mkdir(parents=True, exist_ok=True)
-    spliced_file.write_text(spliced_text, encoding="utf-8")
 
-    # Fast check the spliced module immediately.
+    eff_project_root = project_root or Path(base_source_dir).resolve()
+    spliced_text, removed_decls = _build_spliced(newly_introduced_imps)
     ck = check_modules(
         {mod: spliced_text.encode("utf-8")},
         audited_modules=[mod],
         lean=lean,
-        project_root=project_root or Path(base_source_dir).resolve(),
+        project_root=eff_project_root,
         use_lake_env=use_lake_env,
         strict_mathlib_linters=strict_mathlib_linters,
     )
+    restored_imps: list[str] = []
+    if ck["status"] != "ok" and scaffold_only_imps:
+        retry_text, retry_removed = _build_spliced([*newly_introduced_imps, *scaffold_only_imps])
+        retry_ck = check_modules(
+            {mod: retry_text.encode("utf-8")},
+            audited_modules=[mod],
+            lean=lean,
+            project_root=eff_project_root,
+            use_lake_env=use_lake_env,
+            strict_mathlib_linters=strict_mathlib_linters,
+        )
+        if retry_ck["status"] == "ok":
+            spliced_text = retry_text
+            removed_decls = retry_removed
+            ck = retry_ck
+            restored_imps = list(scaffold_only_imps)
+
+    spliced_file.write_text(spliced_text, encoding="utf-8")
     report = {
         "schema_version": 1,
         "mode": "splice",
@@ -1178,7 +1226,8 @@ def splice_cleanroom_solution(
         "spliced_root": str(spliced_root),
         "spliced_file": str(spliced_file),
         "removed_old_members": removed_decls,
-        "added_imports": extra_imps,
+        "added_imports": newly_introduced_imps,
+        "restored_scaffold_imports": restored_imps,
         "check": ck,
     }
     write_json(work / "splice-report.json", report, overwrite=True)

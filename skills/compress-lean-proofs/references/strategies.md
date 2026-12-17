@@ -35,9 +35,13 @@ as `--target`, then run `compress_pipeline.py unroll` before hand-editing:
 4. **Re-encapsulate genuine shared math (`shared_core_keepers` & `intra_module_reroll_candidates`):**
    - Only *after* dissolving redundant clusters and cancelling boundaries, extract
      clean local `private lemma`s where multiple call sites genuinely share a
-     non-trivial proof obligation (`in_degree >= 2`).
+     non-trivial proof obligation (`in_degree >= 2`), and never inline or delete
+     `protected_implicit_macros` (`@[simp]`, `instance`, `@[ext]`, `@[grind]`,
+     `@[aesop]`, `@[norm_cast]`, `@[push_cast]`).
    - Pass `--strict-mathlib-linters` (or keep `lakefile.toml` in `--project-dir`)
      to catch `unusedDecidableInType` and `flexible` linter violations early.
+   - Never use `native_decide` (`Lean.ofReduceBool` is rejected) and avoid
+     unbounded `by grind` bloat when direct lemmas yield smaller kernel DAGs.
 
 ## 2. Medium Leverage: Mechanical Pre/Post-Pass (`compress_pipeline.py run`)
 
@@ -69,12 +73,12 @@ Check `lean.version` in `analyze-receipt.json` before choosing tactics:
 
 - **`readable`:** Prioritize human clarity—meaningful lemma names, concise
   structured proofs, pinned `simp only`, zero opaque `by grind` golf. **Do not
-  delete existing public docstrings (`/-- ... -/`)** to artificially lower raw
-  UTF-8 bytes; judge compression by `source_tokens`, `expr_nodes`, and
-  `code_only_zlib_9_bytes`.
-- **`compact`:** Minimize total charged tokens, comment-stripped bytes,
-  `zlib-9`/`bzip2-9` bytes, and kernel DAG nodes while respecting repository
-  style linters (`<= 100` chars/line).
+  delete existing public docstrings (`/-- ... -/`)**; judge compression by
+  `module_lean_syntax_tokens`, `alpha_kernel_dag_nodes` (`expr_nodes`), and
+  secondary `code_only_zlib_9_bytes`.
+- **`compact`:** Minimize `module_lean_syntax_tokens`, strict
+  `alpha_kernel_dag_nodes`, comment-stripped bytes, and `zlib-9`/`bzip2-9`
+  bytes while respecting repository style linters (`<= 100` chars/line).
 - **`fast`:** Minimize `compile_seconds` and import closure.
 - **Fast/Slow Loop:** Run `analyze` once upfront → iterate edits using fast
   `compress_pipeline.py check` (~1–2s) → run full `compress_pipeline.py verify
@@ -82,7 +86,8 @@ Check `lean.version` in `analyze-receipt.json` before choosing tactics:
 - **Stop-Loss Budget:** After landing dead-branch pruning, interface weakening,
   bottleneck bypass, redundant import cleanup, and genuine shared helper
   re-encapsulation, stop once a polish pass yields `< 2%` savings in both
-  `source_tokens` and `expr_nodes` (or after at most 2 polish passes).
+  `module_lean_syntax_tokens` (`source_tokens`) and `alpha_kernel_dag_nodes`
+  (`expr_nodes`) (or after at most 2 polish passes).
 - **Always record `refactor-ledger.json` via `verify`:** Distinguish what was
   saved by deleting dead code, unrolling/inlining intermediates, weakening
   over-strong statements, bypassing heavy subtrees, vs. tactic-level golfing,
