@@ -366,7 +366,7 @@ def analyze_local_cone(
                     changed = True
         return cur
 
-    # 4a. Non-pinned intermediate definition layers (e.g. pluralityDiff + diffCount, finModShift + gridShiftEquiv)
+    # 4a. Non-pinned intermediate definition layers (internal helper defs and their signature-dependent shells)
     open_defs = sorted(n for n in open_names if decl_by_name[n]["kind"] in _DEF_KINDS)
     raw_shells: list[set[str]] = []
     for def_name in open_defs:
@@ -397,7 +397,7 @@ def analyze_local_cone(
     claimed_by_def_layers: set[str] = set().union(*merged_def_clusters) if merged_def_clusters else set()
 
     # 4b. Maximal exclusive dominated proof clusters outside definition layers
-    # (e.g. grid_shift_inGrid_card_ge dominating card_1d_shift_ge + one_sub_sum_le_prod).
+    # (an exit lemma whose live cone exclusively dominates a multi-lemma proof chain).
     raw_proof_clusters: list[tuple[str, set[str]]] = []
     for u in sorted(open_names - claimed_by_def_layers):
         excl = (base_live - _reachable_without(u)) & (open_names - claimed_by_def_layers)
