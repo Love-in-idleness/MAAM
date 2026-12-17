@@ -105,29 +105,35 @@ open and dissolve intermediate boundaries first:
      --mode inline \
      --workdir /tmp/compress-unroll
    ```
-2. **Dissolve Top Abstraction Clusters (`unroll --mode cluster`):** For each
-   large cluster `C1`, `C2`, ... in `slice.md` §3, materialize its clean
-   boundary-dissolution workbench (which lists exact external call sites and
-   **physically excises** old internal `def`s/lemmas in a scratch sketch):
+2. **Break Proof-Strategy Anchoring via Clean-Room Blind Re-proving (`unroll --mode clean-room` + `--mode splice`):**
+   Empirical ablation shows that a single agent who already read a legacy proof
+   remains anchored to its old intermediate strategy even after those lemmas are
+   excised. For high-leverage clusters (`C1`, `C2`, ...), extract an
+   **old-proof-FREE Clean-Room micro-challenge** (containing ONLY minimal pinned
+   definitions + exit theorem signature `:= by sorry`, with zero legacy proof
+   bodies or old helper names), delegate it to a **fresh zero-history subagent**,
+   and splice it back only if it beats the old cluster budget:
    ```bash
+   # Extract de-anchored Clean-Room challenge
    python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py unroll \
      --analyze-dir /tmp/compress-analyze \
-     --mode cluster \
-     --cluster C1 \
-     --workdir /tmp/compress-cluster-c1
+     --mode clean-room --cluster C2 \
+     --workdir /tmp/cleanroom-c2
+
+   # After a fresh subagent solves cleanroom/ and passes verify --challenge cleanroom-challenge.json,
+   # mechanically splice it back (removing all old internal cluster lemmas) and verify full module:
+   python3 /path/to/compress-lean-proofs/scripts/compress_pipeline.py unroll \
+     --mode splice \
+     --manifest /tmp/cleanroom-c2/splice-manifest.json \
+     --solution-dir /tmp/cleanroom-c2/cleanroom \
+     --source-dir /tmp/compress-analyze/baseline \
+     --project-dir /path/to/project \
+     --strict-mathlib-linters \
+     --workdir /tmp/spliced-c2
    ```
-   Read `cluster-C1-brief.md` and ask three boundary-cancellation questions
-   before writing code:
-   - **Dissolve non-pinned `def`s:** If an internal `def` (e.g., an explicit
-     `Finset.argmax` selector, custom modular wrapper, or auxiliary `structure`)
-     never appears in `statement_pinned`, delete it and replace it with a direct
-     existential witness, simpler predicate, or Mathlib construct.
-   - **Cancel round-trip encodings:** If internal lemmas compute an intermediate
-     structure/product only to immediately weaken/bound it back (e.g., 1D exact
-     product + Bernoulli's inequality back to a linear bound), dissolve the
-     intermediate lemmas and prove the exit directly (e.g., direct union bound).
-   - **Specialize exit obligations:** Weaken the cluster's exit lemma(s) to only
-     the exact constants/hypotheses passed at the external call sites.
+   (For clusters whose exit signatures mention dissolvable internal `def`s, also
+   use `--mode cluster --cluster C1` to inspect external call sites and dissolve
+   the internal `def` layer.)
 3. **Weaken Over-Strong Interfaces (`weaken_interface_candidates`):**
    - $P \land Q \to P$ when only `.1` is projected; $P \leftrightarrow Q \to (P \to Q)$
      when only `.mp` is used; prune unused fields from non-pinned `structure`s.

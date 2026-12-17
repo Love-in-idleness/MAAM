@@ -59,7 +59,12 @@ from tree_shake import (
     prune_dead_declarations,
     remove_import_line,
 )
-from unroll_workbench import materialize_cluster_workbench, mechanical_pre_unroll
+from unroll_workbench import (
+    materialize_cleanroom_challenge,
+    materialize_cluster_workbench,
+    mechanical_pre_unroll,
+    splice_cleanroom_solution,
+)
 from verify_portfolio import check_modules, verify_modules
 
 SHARED_MODULE_DEFAULT = "CompressedShared"
@@ -1238,10 +1243,14 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--no-exact-reproof", action="store_true")
             p.add_argument("--no-grind", action="store_true", help="disable Lean >= 4.22 `by grind` proof collapse")
 
-    pu = sub.add_parser("unroll", help="mechanically prune/inline single-caller helpers or build a cluster dissolution workbench")
-    pu.add_argument("--analyze-dir", required=True, type=Path, help="directory produced by `analyze`")
-    pu.add_argument("--mode", choices=("inline", "cluster"), default="inline")
-    pu.add_argument("--cluster", help="cluster ID (e.g. C1, C2) when --mode cluster")
+    pu = sub.add_parser("unroll", help="mechanically inline, build cluster workbench, emit clean-room challenge, or splice solution")
+    pu.add_argument("--analyze-dir", type=Path, help="directory produced by `analyze` (required for inline/cluster/clean-room)")
+    pu.add_argument("--mode", choices=("inline", "cluster", "clean-room", "splice"), default="inline")
+    pu.add_argument("--cluster", help="cluster ID (e.g. C1, C2) for --mode cluster / clean-room")
+    pu.add_argument("--target-decl", action="append", default=[], help="override exit theorem(s) for --mode clean-room")
+    pu.add_argument("--manifest", type=Path, help="splice-manifest.json produced by --mode clean-room (for --mode splice)")
+    pu.add_argument("--solution-dir", type=Path, help="directory containing solved Clean-Room file (for --mode splice)")
+    pu.add_argument("--source-dir", type=Path, help="base source directory to splice into (for --mode splice)")
     pu.add_argument("--project-dir", type=Path, help="Lean/Lake project root for dependency paths")
     pu.add_argument("--workdir", required=True, type=Path, help="output directory for unrolled copy or cluster workbench")
     pu.add_argument("--lean", help="explicit Lean executable path")
@@ -1370,14 +1379,38 @@ def main(argv=None) -> int:
 
         if args.command == "unroll":
             if args.mode == "cluster":
-                if not args.cluster:
-                    raise CompressionError("--mode cluster requires --cluster <ID> (e.g. C1)")
+                if not args.analyze_dir or not args.cluster:
+                    raise CompressionError("--mode cluster requires --analyze-dir and --cluster <ID> (e.g. C1)")
                 report = materialize_cluster_workbench(
                     args.analyze_dir,
                     args.workdir,
                     cluster_id=args.cluster,
                 )
+            elif args.mode == "clean-room":
+                if not args.analyze_dir or not args.cluster:
+                    raise CompressionError("--mode clean-room requires --analyze-dir and --cluster <ID> (e.g. C2)")
+                report = materialize_cleanroom_challenge(
+                    args.analyze_dir,
+                    args.workdir,
+                    cluster_id=args.cluster,
+                    target_decls=args.target_decl or None,
+                )
+            elif args.mode == "splice":
+                if not args.manifest or not args.solution_dir or not args.source_dir:
+                    raise CompressionError("--mode splice requires --manifest, --solution-dir, and --source-dir")
+                report = splice_cleanroom_solution(
+                    args.manifest,
+                    args.solution_dir,
+                    args.source_dir,
+                    args.workdir,
+                    project_root=args.project_dir,
+                    lean=args.lean,
+                    use_lake_env=not args.no_lake_env,
+                    strict_mathlib_linters=args.strict_mathlib_linters,
+                )
             else:
+                if not args.analyze_dir:
+                    raise CompressionError("--mode inline requires --analyze-dir")
                 report = mechanical_pre_unroll(
                     args.analyze_dir,
                     args.workdir,

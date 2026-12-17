@@ -724,6 +724,94 @@ class SharedExtractionAndHandoffTests(unittest.TestCase):
             self.assertIn("EXCISED from C1", sketch_txt)
             self.assertNotIn("dead_unused", sketch_txt)
 
+    def test_cleanroom_extraction_deanchoring_and_mechanical_splice(self):
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "proj"
+            proj.mkdir()
+            # Module with a 3-declaration proof_bottleneck_cluster (exit_thm dominates helper_a + helper_b).
+            mod_src = (
+                "namespace CleanDemo\n\n"
+                "/-- Pinned helper def -/\n"
+                "def twice (n : Nat) : Nat := n + n\n\n"
+                "private theorem helper_a (n : Nat) : n + 0 = n := Nat.add_zero n\n\n"
+                "private theorem helper_b (n : Nat) : n + n = n + (n + 0) := by\n"
+                "  rw [helper_a]\n\n"
+                "/-- Exit theorem of C1 -/\n"
+                "theorem exit_thm (n : Nat) : twice n = n + n := by\n"
+                "  have h := helper_b n\n"
+                "  rw [helper_a] at h\n"
+                "  exact h\n\n"
+                "theorem root_goal (n : Nat) : twice n = n + n := exit_thm n\n\n"
+                "end CleanDemo\n"
+            )
+            (proj / "CleanDemo.lean").write_text(mod_src, encoding="utf-8")
+            an_dir = Path(td) / "an"
+            compress_pipeline.analyze_local_portfolio(
+                {"CleanDemo": mod_src.encode("utf-8")},
+                audited_modules=["CleanDemo"],
+                targets=[{"name": "CleanDemo.root_goal"}],
+                workdir=an_dir,
+                project_root=proj,
+                use_lake_env=False,
+            )
+            cone = _common.read_json(an_dir / "cone-analysis.json")
+            c_id = cone["dissolvable_abstraction_clusters"][0]["id"]
+
+            # 1. Extract Clean-Room challenge: MUST have ZERO trace of helper_a / helper_b!
+            cr_dir = Path(td) / "cr"
+            manifest = unroll_workbench.materialize_cleanroom_challenge(an_dir, cr_dir, cluster_id=c_id)
+            cr_file = Path(manifest["cleanroom_file"])
+            cr_txt = cr_file.read_text(encoding="utf-8")
+            self.assertIn("def twice", cr_txt)
+            self.assertIn("theorem exit_thm", cr_txt)
+            self.assertIn("sorry", cr_txt)
+            self.assertNotIn("helper_a", cr_txt)
+            self.assertNotIn("helper_b", cr_txt)
+            self.assertNotIn("root_goal", cr_txt)
+            task_txt = Path(manifest["task_md"]).read_text(encoding="utf-8")
+            self.assertNotIn("helper_a", task_txt)
+            self.assertNotIn("helper_b", task_txt)
+
+            # 2. Simulate fresh clean-room solver replacing `sorry` with a 1-line direct proof!
+            solved_txt = cr_txt.replace(":= by\n  sorry", ":= rfl")
+            cr_file.write_text(solved_txt, encoding="utf-8")
+            cr_ver = compress_pipeline.verify_against_challenge(
+                Path(manifest["cleanroom_challenge"]),
+                Path(manifest["cleanroom_root"]),
+                Path(td) / "cr_verify",
+                project_root=proj,
+                use_lake_env=False,
+            )
+            self.assertEqual(cr_ver["status"], "verified")
+
+            # 3. Mechanically splice back into full module and verify root_goal!
+            sp_dir = Path(td) / "spliced"
+            srep = unroll_workbench.splice_cleanroom_solution(
+                cr_dir / "splice-manifest.json",
+                Path(manifest["cleanroom_root"]),
+                an_dir / "baseline",
+                sp_dir,
+                project_root=proj,
+                use_lake_env=False,
+            )
+            self.assertEqual(srep["status"], "spliced")
+            spliced_src = Path(srep["spliced_file"]).read_text(encoding="utf-8")
+            self.assertNotIn("helper_a", spliced_src)
+            self.assertNotIn("helper_b", spliced_src)
+
+            full_ver = compress_pipeline.verify_against_challenge(
+                an_dir / "challenge.json",
+                Path(srep["spliced_root"]),
+                Path(td) / "full_verify",
+                project_root=proj,
+                use_lake_env=False,
+            )
+            self.assertEqual(full_ver["status"], "verified")
+            self.assertTrue(full_ver["refactor_ledger"]["root_targets_preserved"])
+            bypassed = [x["name"] for x in full_ver["refactor_ledger"]["inlined_or_bypassed_intermediates"]]
+            self.assertIn("CleanDemo.helper_a", bypassed)
+            self.assertIn("CleanDemo.helper_b", bypassed)
+
 
 if __name__ == "__main__":
     unittest.main()

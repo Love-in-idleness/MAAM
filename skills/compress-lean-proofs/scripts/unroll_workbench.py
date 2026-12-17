@@ -670,3 +670,505 @@ def materialize_cluster_workbench(
     }
     write_json(work / f"cluster-{cluster_id}-target.json", target_meta, overwrite=True)
     return target_meta
+
+
+CLEANROOM_START_MARKER = "-- === CLEAN-ROOM TARGET (REPLACE sorry WITH A FRESH PROOF; ADD PRIVATE HELPERS HERE) ==="
+CLEANROOM_END_MARKER = "-- === END CLEAN-ROOM TARGET ==="
+
+
+def _find_top_level_assign(text: str) -> int:
+    """Locate the first top-level `:=` outside strings, comments, and balanced brackets."""
+    depth = 0
+    in_str = False
+    block_depth = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if block_depth > 0:
+            if ch == "/" and nxt == "-":
+                block_depth += 1
+                i += 2
+            elif ch == "-" and nxt == "/":
+                block_depth -= 1
+                i += 2
+            else:
+                i += 1
+            continue
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+            elif ch == '"':
+                in_str = False
+                i += 1
+            else:
+                i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            i += 1
+        elif ch == "/" and nxt == "-":
+            block_depth = 1
+            i += 2
+        elif ch == "-" and nxt == "-":
+            while i < n and text[i] != "\n":
+                i += 1
+        elif ch in "([{⟨":
+            depth += 1
+            i += 1
+        elif ch in ")]}⟩":
+            depth = max(0, depth - 1)
+            i += 1
+        elif depth == 0 and ch == ":" and nxt == "=":
+            return i
+        else:
+            i += 1
+    return -1
+
+
+def _extract_decl_with_prefix(lines: list[str], start_line: int, end_line: int) -> str:
+    """Extract a 1-based inclusive line span plus contiguous preceding `@[...]` and `/-- ... -/`."""
+    s = max(0, start_line - 1)
+    e = min(len(lines), end_line)
+    while s > 0:
+        prev = lines[s - 1].strip()
+        if prev.startswith("@["):
+            s -= 1
+        elif prev.endswith("-/"):
+            k = s - 1
+            while k >= 0 and not lines[k].strip().startswith("/-"):
+                k -= 1
+            if k >= 0 and lines[k].strip().startswith("/--"):
+                s = k
+            else:
+                break
+        else:
+            break
+    return "\n".join(lines[s:e])
+
+
+def _strip_proof_to_sorry(decl_block: str) -> str:
+    """Replace everything after the top-level `:=` of a theorem/lemma with `by\\n  sorry`."""
+    idx = _find_top_level_assign(decl_block)
+    if idx < 0:
+        raise CompressionError(f"cannot locate `:=` in exit declaration:\n{decl_block[:200]}")
+    return decl_block[:idx].rstrip() + " := by\n  sorry"
+
+
+def _collect_header_and_scopes(lines: list[str], before_line: int) -> tuple[list[str], list[str], list[str]]:
+    """Collect module/import lines, active open scopes up to `before_line`, and matching `end` lines."""
+    header_lines: list[str] = []
+    # Each stack frame: (kind, name, opener_line, inner_directives)
+    stack: list[tuple[str, str, str, list[str]]] = []
+    top_directives: list[str] = []
+    block_depth = 0
+    limit = min(len(lines), max(0, before_line - 1))
+
+    for i in range(limit):
+        raw = lines[i]
+        st = raw.strip()
+        if block_depth > 0:
+            block_depth += raw.count("/-") - raw.count("-/")
+            if block_depth < 0:
+                block_depth = 0
+            continue
+        if st.startswith("/-"):
+            block_depth = raw.count("/-") - raw.count("-/")
+            if block_depth < 0:
+                block_depth = 0
+            continue
+        if not st or st.startswith("--"):
+            continue
+        if st == "module" or st == "prelude" or re.match(
+            r"^(?:(?:public|private|meta)\s+)*import(?:\s+all)?\s+\S+", st
+        ):
+            header_lines.append(raw)
+            continue
+        if st in {"public section", "noncomputable section", "section"}:
+            stack.append(("section", "", raw, []))
+            continue
+        m_sec = re.match(r"^(?:(?:public|noncomputable)\s+)?section\s+([A-Za-z0-9_.']+)", st)
+        if m_sec:
+            stack.append(("section", m_sec.group(1), raw, []))
+            continue
+        m_ns = re.match(r"^namespace\s+([A-Za-z0-9_.']+)", st)
+        if m_ns:
+            stack.append(("namespace", m_ns.group(1), raw, []))
+            continue
+        m_end = re.match(r"^end(?:\s+([A-Za-z0-9_.']+))?$", st)
+        if m_end:
+            end_name = m_end.group(1) or ""
+            if stack:
+                if not end_name:
+                    stack.pop()
+                else:
+                    # Pop matching named frame if present.
+                    for idx_s in range(len(stack) - 1, -1, -1):
+                        if stack[idx_s][1] == end_name:
+                            del stack[idx_s:]
+                            break
+            continue
+        if re.match(r"^(?:open|variable|universe|set_option)\s+", st):
+            if stack:
+                stack[-1][3].append(raw)
+            else:
+                top_directives.append(raw)
+
+    open_lines: list[str] = list(top_directives)
+    close_lines: list[str] = []
+    for kind, name, opener, dirs in stack:
+        open_lines.append(opener)
+        open_lines.extend(dirs)
+        if name:
+            close_lines.append(f"end {name}")
+        elif kind == "section":
+            close_lines.append("end")
+    close_lines.reverse()
+    return header_lines, open_lines, close_lines
+
+
+def materialize_cleanroom_challenge(
+    analyze_dir: Path,
+    workdir: Path,
+    *,
+    cluster_id: str,
+    target_decls: list[str] | None = None,
+) -> dict:
+    """Create a 100% old-proof-FREE Clean-Room micro-challenge to break proof-strategy anchoring.
+
+    Emits:
+      - `cleanroom/<ModulePath>.lean`: ONLY imports, active scopes, minimal pinned definitions
+        required by the exit theorem signature(s), and the exit theorem signature(s) with `:= by sorry`.
+        Contains ZERO old proof bodies and ZERO old internal lemmas/helper names.
+      - `cleanroom-challenge.json`: frozen `VerifyEquiv.lean` contract locking exact exit `type_key`s.
+      - `CLEANROOM_TASK.md`: spoiler-free brief with ONLY the numeric line/DAG budget to beat.
+      - `splice-manifest.json`: metadata for `unroll --mode splice` (stored at workdir root;
+        keep outside the clean-room solver's workspace if running strict zero-anchor isolation).
+    """
+    adir = Path(analyze_dir).resolve()
+    challenge = read_json(adir / "challenge.json")
+    baseline_audit = read_json(adir / "baseline-audit.json")
+    cone = read_json(adir / "cone-analysis.json")
+    base_dir = adir / "baseline"
+
+    clusters = cone.get("dissolvable_abstraction_clusters") or []
+    target_cl = next((c for c in clusters if c["id"] == cluster_id), None)
+    if target_cl is None:
+        avail = [c["id"] for c in clusters]
+        raise CompressionError(f"unknown cluster id {cluster_id!r}; available: {avail}")
+
+    all_decls = baseline_audit.get("declarations", [])
+    decl_by_name = {d["name"]: d for d in all_decls}
+    decl_by_disp = {d.get("display_name", d["name"]): d for d in all_decls}
+
+    if target_decls:
+        exit_theorems: list[dict] = []
+        for t in target_decls:
+            d = decl_by_name.get(t) or decl_by_disp.get(t)
+            if d is None:
+                raise CompressionError(f"unknown target declaration in baseline audit: {t!r}")
+            exit_theorems.append(d)
+    else:
+        exit_theorems = [
+            decl_by_name[n]
+            for n in target_cl["exit_nodes"]
+            if n in decl_by_name and decl_by_name[n]["kind"] == "theorem"
+        ]
+    if not exit_theorems:
+        raise CompressionError(f"cluster {cluster_id} has no theorem exit nodes for clean-room extraction")
+
+    mods = sorted({d["module"] for d in exit_theorems})
+    if len(mods) != 1:
+        raise CompressionError(f"clean-room extraction currently requires single-module exits; got {mods}")
+    mod = mods[0]
+
+    src_p = base_dir / module_to_relpath(mod)
+    if not src_p.is_file():
+        raise CompressionError(f"baseline source missing: {src_p}")
+    src_lines = src_p.read_text(encoding="utf-8").splitlines()
+
+    # Compute minimal pinned context required for exit theorem signatures to typecheck.
+    mod_decls = [d for d in all_decls if d["module"] == mod and d.get("start_line") and d.get("end_line")]
+    mod_decl_map = {d["name"]: d for d in mod_decls}
+    exit_names = {d["name"] for d in exit_theorems}
+    cluster_member_set = set(target_cl["members"])
+
+    pinned_names: set[str] = set()
+    queue: list[str] = []
+    for ex in exit_theorems:
+        for dep in ex.get("signature_dependencies", ()):
+            if dep in mod_decl_map and dep not in exit_names:
+                queue.append(dep)
+    while queue:
+        cur = queue.pop()
+        if cur in pinned_names or cur in exit_names:
+            continue
+        d = mod_decl_map.get(cur)
+        if d is None:
+            continue
+        pinned_names.add(cur)
+        for dep in d.get("direct_dependencies", ()):
+            if dep in mod_decl_map and dep not in pinned_names and dep not in exit_names:
+                queue.append(dep)
+
+    # Also pull in Decidable/typeclass `instance` declarations in `mod` whose signature depends on `pinned_names`
+    # (and whose own dependencies stay within `pinned_names` or external libraries — never pulling in old cluster lemmas).
+    added_inst = True
+    while added_inst:
+        added_inst = False
+        for d in mod_decls:
+            if d["name"] in pinned_names or d["name"] in exit_names:
+                continue
+            if d["name"] in cluster_member_set and d["kind"] == "theorem":
+                continue
+            # Detect `instance` declarations from source line.
+            ln_txt = src_lines[d["start_line"] - 1].strip()
+            if not re.match(r"^(?:(?:private|public|local|scoped|noncomputable)\s+)*instance\b", ln_txt):
+                continue
+            sig_deps = set(d.get("signature_dependencies", ())) & set(mod_decl_map)
+            if sig_deps and sig_deps <= pinned_names:
+                body_deps = set(d.get("direct_dependencies", ())) & set(mod_decl_map)
+                if body_deps <= (pinned_names | {d["name"]}):
+                    pinned_names.add(d["name"])
+                    added_inst = True
+
+    pinned_ordered = sorted(
+        (mod_decl_map[n] for n in pinned_names),
+        key=lambda d: (d["start_line"], d["name"]),
+    )
+    exits_ordered = sorted(exit_theorems, key=lambda d: (d["start_line"], d["name"]))
+
+    header_lines, open_lines, close_lines = _collect_header_and_scopes(src_lines, exits_ordered[0]["start_line"])
+
+    # Assemble clean-room Lean module (ZERO old proofs, ZERO old internal helpers!)
+    parts: list[str] = []
+    parts.extend(header_lines)
+    parts.append("")
+    parts.extend(open_lines)
+    parts.append("")
+    parts.append("-- === PINNED CONTEXT (DO NOT MODIFY DEFINITIONS OR SIGNATURES) ===")
+    parts.append("")
+    for d in pinned_ordered:
+        parts.append(_extract_decl_with_prefix(src_lines, d["start_line"], d["end_line"]))
+        parts.append("")
+    parts.append(CLEANROOM_START_MARKER)
+    parts.append("")
+    for d in exits_ordered:
+        block = _extract_decl_with_prefix(src_lines, d["start_line"], d["end_line"])
+        parts.append(_strip_proof_to_sorry(block))
+        parts.append("")
+    parts.append(CLEANROOM_END_MARKER)
+    parts.append("")
+    parts.extend(close_lines)
+    cleanroom_text = re.sub(r"\n{3,}", "\n\n", "\n".join(parts).strip() + "\n")
+
+    work = Path(workdir).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    cleanroom_src_root = work / "cleanroom"
+    cleanroom_file = cleanroom_src_root / module_to_relpath(mod)
+    cleanroom_file.parent.mkdir(parents=True, exist_ok=True)
+    cleanroom_file.write_text(cleanroom_text, encoding="utf-8")
+
+    # Build cleanroom-challenge.json directly from baseline-audit's exact normalized `type_key`s!
+    cr_targets = [
+        {
+            "name": d["name"],
+            "expectedTypeKey": d["type_key"],
+        }
+        for d in exits_ordered
+    ]
+    cr_challenge = {
+        "schema_version": 1,
+        "skill": challenge.get("skill", "compress-lean-proofs"),
+        "study_id": f"{challenge.get('study_id', 'study')}-cleanroom-{cluster_id}",
+        "lean_version": challenge.get("lean_version"),
+        "background_modules": list(challenge.get("background_modules", [])),
+        "audited_modules": [mod],
+        "targets": cr_targets,
+        "allowed_module_prefixes": challenge.get("allowed_module_prefixes", []),
+        "declared_assumption_axioms": challenge.get("declared_assumption_axioms", []),
+        "declared_assumption_prefixes": challenge.get("declared_assumption_prefixes", []),
+    }
+    cr_challenge_path = work / "cleanroom-challenge.json"
+    write_json(cr_challenge_path, cr_challenge, overwrite=True)
+
+    # Write spoiler-free CLEANROOM_TASK.md (NEVER mentions old helper names or old proof strategy!).
+    exit_names_pretty = ", ".join(f"`{d.get('display_name', d['name'])}`" for d in exits_ordered)
+    task_md = "\n".join(
+        [
+            f"# Clean-Room Proof Synthesis Task (`{cluster_id}`)",
+            "",
+            "You have been given a **clean-room** Lean 4 file containing ONLY the pinned definitions",
+            "and target theorem statement(s) — with zero legacy proof code.",
+            "",
+            f"- **Target file:** `{module_to_relpath(mod).as_posix()}`",
+            f"- **Target theorem(s):** {exit_names_pretty}",
+            f"- **Target budget to beat:** strictly fewer than **{target_cl['total_lines']} lines** and **{target_cl['total_expr_nodes']} kernel DAG nodes**.",
+            "",
+            "## Rules",
+            "1. Do **NOT** modify anything above `-- === CLEAN-ROOM TARGET ... ===` (pinned definitions & signatures).",
+            "2. Replace `sorry` inside the target theorem(s) with a clean, direct, human-readable proof using Lean 4 / Mathlib.",
+            "3. You may add small `private lemma` helpers between the `CLEAN-ROOM TARGET` and `END CLEAN-ROOM TARGET` markers only if they genuinely simplify the proof.",
+            "4. No `sorry`, no custom axioms, no `by grind`; keep lines `<= 100` chars and pass `--strict-mathlib-linters` with zero warnings.",
+            "5. Verify against `cleanroom-challenge.json` using `compress_pipeline.py verify --strict-mathlib-linters --overwrite`.",
+            "",
+        ]
+    )
+    task_md_path = work / "CLEANROOM_TASK.md"
+    task_md_path.write_text(task_md, encoding="utf-8")
+
+    # Write splice-manifest.json (keeps old cluster member metadata for mechanical splicing back!).
+    manifest = {
+        "schema_version": 1,
+        "mode": "clean-room",
+        "cluster_id": cluster_id,
+        "analyze_dir": str(adir),
+        "root_challenge": str(adir / "challenge.json"),
+        "module": mod,
+        "rel_path": module_to_relpath(mod).as_posix(),
+        "cleanroom_root": str(cleanroom_src_root),
+        "cleanroom_file": str(cleanroom_file),
+        "cleanroom_challenge": str(cr_challenge_path),
+        "task_md": str(task_md_path),
+        "pinned_declarations": [d.get("display_name", d["name"]) for d in pinned_ordered],
+        "exit_theorems": [d.get("display_name", d["name"]) for d in exits_ordered],
+        "old_cluster_members": [m["display_name"] for m in target_cl["member_ranges"]],
+        "old_cluster_lines": target_cl["total_lines"],
+        "old_cluster_expr_nodes": target_cl["total_expr_nodes"],
+    }
+    manifest_path = work / "splice-manifest.json"
+    write_json(manifest_path, manifest, overwrite=True)
+    return manifest
+
+
+def splice_cleanroom_solution(
+    manifest_path: Path,
+    solution_dir: Path,
+    base_source_dir: Path,
+    workdir: Path,
+    *,
+    project_root: Path | None = None,
+    lean: str | None = None,
+    use_lake_env: bool = True,
+    strict_mathlib_linters: bool = False,
+) -> dict:
+    """Splice a verified Clean-Room proof back into the full module, removing all old cluster members."""
+    from _common import scan_imports as _scan_imports
+
+    mpath = Path(manifest_path).resolve()
+    manifest = read_json(mpath)
+    mod = manifest["module"]
+    rel = Path(manifest["rel_path"])
+
+    sol_file = Path(solution_dir).resolve() / rel
+    if not sol_file.is_file():
+        raise CompressionError(f"clean-room solution file not found: {sol_file}")
+    base_file = Path(base_source_dir).resolve() / rel
+    if not base_file.is_file():
+        raise CompressionError(f"base module file not found: {base_file}")
+
+    sol_text = sol_file.read_text(encoding="utf-8")
+    sol_lines = sol_text.splitlines()
+    start_idx = next((i for i, l in enumerate(sol_lines) if CLEANROOM_START_MARKER in l or "=== CLEAN-ROOM TARGET" in l), None)
+    end_idx = next((i for i, l in enumerate(sol_lines) if CLEANROOM_END_MARKER in l or "=== END CLEAN-ROOM TARGET" in l), None)
+    if start_idx is None or end_idx is None or end_idx <= start_idx:
+        raise CompressionError("clean-room solution is missing CLEAN-ROOM TARGET / END CLEAN-ROOM TARGET markers")
+
+    extracted_block = "\n".join(sol_lines[start_idx + 1 : end_idx]).strip()
+    if not extracted_block:
+        raise CompressionError("extracted clean-room solution block is empty")
+
+    # Check for any extra imports introduced by the clean-room solution.
+    base_text = base_file.read_text(encoding="utf-8")
+    base_imps = set(_scan_imports(base_text))
+    sol_imps = _scan_imports(sol_text)
+    extra_imps = [imp for imp in sol_imps if imp not in base_imps]
+
+    base_lines = base_text.splitlines()
+    if extra_imps:
+        # Insert extra imports right after the last existing import line.
+        last_imp_i = 0
+        for idx, ln in enumerate(base_lines):
+            if re.match(r"^\s*(?:(?:public|private|meta)\s+)*import(?:\s+all)?\s+\S+", ln):
+                last_imp_i = idx
+        ins_lines = [f"import {imp}" for imp in extra_imps]
+        base_lines = [*base_lines[: last_imp_i + 1], *ins_lines, *base_lines[last_imp_i + 1 :]]
+
+    # Remove every old cluster member and splice the extracted clean-room block at the first exit theorem.
+    old_shorts = [_short_name(x) for x in manifest["old_cluster_members"]]
+    exit_shorts = {_short_name(x) for x in manifest["exit_theorems"]}
+    top_pat = re.compile(
+        r"^(?:@\[|/--|/-!|-- \[EXCISED|private\s|public\s|protected\s|noncomputable\s|theorem\s|lemma\s|def\s|abbrev\s|structure\s|inductive\s|instance\s|section\b|end\b|namespace\b|open\b|variable\b|example\b)"
+    )
+
+    spliced_inserted = False
+    removed_decls: list[str] = []
+    for short in old_shorts:
+        pat = re.compile(
+            rf"^(?:(?:private|public|protected|noncomputable)\s+)*(?:theorem|lemma|def|abbrev|structure|inductive|instance)\s+{re.escape(short)}\b"
+        )
+        found_i = None
+        for idx, ln in enumerate(base_lines):
+            if pat.match(ln):
+                found_i = idx
+                break
+        if found_i is None:
+            continue
+        del_s = found_i
+        while del_s > 0 and base_lines[del_s - 1].strip().startswith("@["):
+            del_s -= 1
+        if del_s > 0 and base_lines[del_s - 1].strip().endswith("-/"):
+            k = del_s - 1
+            while k >= 0 and not base_lines[k].strip().startswith("/-"):
+                k -= 1
+            if k >= 0 and base_lines[k].strip().startswith("/--"):
+                del_s = k
+        del_e = len(base_lines)
+        for idx in range(found_i + 1, len(base_lines)):
+            if top_pat.match(base_lines[idx]):
+                del_e = idx
+                break
+        while del_e > found_i + 1 and not base_lines[del_e - 1].strip():
+            del_e -= 1
+        if short in exit_shorts and not spliced_inserted:
+            base_lines[del_s:del_e] = extracted_block.splitlines()
+            spliced_inserted = True
+        else:
+            del base_lines[del_s:del_e]
+        removed_decls.append(short)
+
+    if not spliced_inserted:
+        raise CompressionError(f"failed to locate exit theorem(s) {sorted(exit_shorts)} in {base_file}")
+
+    spliced_text = re.sub(r"\n{3,}", "\n\n", "\n".join(base_lines).strip() + "\n")
+    work = Path(workdir).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    spliced_root = work / "spliced"
+    spliced_file = spliced_root / rel
+    spliced_file.parent.mkdir(parents=True, exist_ok=True)
+    spliced_file.write_text(spliced_text, encoding="utf-8")
+
+    # Fast check the spliced module immediately.
+    ck = check_modules(
+        {mod: spliced_text.encode("utf-8")},
+        audited_modules=[mod],
+        lean=lean,
+        project_root=project_root or Path(base_source_dir).resolve(),
+        use_lake_env=use_lake_env,
+        strict_mathlib_linters=strict_mathlib_linters,
+    )
+    report = {
+        "schema_version": 1,
+        "mode": "splice",
+        "status": "spliced" if ck["status"] == "ok" else "failed",
+        "cluster_id": manifest["cluster_id"],
+        "module": mod,
+        "spliced_root": str(spliced_root),
+        "spliced_file": str(spliced_file),
+        "removed_old_members": removed_decls,
+        "added_imports": extra_imps,
+        "check": ck,
+    }
+    write_json(work / "splice-report.json", report, overwrite=True)
+    return report

@@ -11,19 +11,20 @@ as `--target`, then run `compress_pipeline.py unroll` before hand-editing:
 1. **Mechanical Pre-Unroll (`unroll --mode inline`):** Automatically delete dead
    branches, prune redundant `import` lines, and mechanically inline eligible
    single-caller helper lemmas into their sole caller's `by` block.
-2. **Dissolve Collapsible Abstraction Clusters (`dissolvable_abstraction_clusters`, `C1`, `C2`, ...):**
-   - Never treat a non-pinned `open_intermediate` definition (like a concrete
-     `Finset.argmax` selector, custom modular wrapper, or auxiliary `structure`)
-     as sacred just because its internal helper shell gives it high `in_degree`.
-   - Materialize `unroll --mode cluster --cluster C1` to see the cluster's exact
-     exit obligations and external call sites with old internal boxes excised.
-   - **Cancel round-trip boundaries:** If a cluster builds an intermediate object
-     or product only to immediately bound/project it back (e.g., 1D exact
-     cardinality product + Bernoulli's inequality back to a linear sum bound),
-     delete the intermediate layer and prove the exit directly (e.g., union bound).
-   - **Replace heavy concrete `def`s with existential witnesses/predicates:** If
-     $G$'s statement never mentions an intermediate `def`, dissolve the `def` and
-     prove the existential property directly.
+2. **Break Proof-Strategy Anchoring via Clean-Room Re-proving (`unroll --mode clean-room` + `--mode splice`):**
+   - A single agent who already read the legacy proof stays anchored to its old
+     mathematical strategy (e.g., keeping a 1D product + Bernoulli's inequality
+     or `Finset.argmax` even after excising them).
+   - For high-leverage clusters (`C1`, `C2`, ...), generate an **old-proof-FREE**
+     micro-challenge (`--mode clean-room --cluster C2`) containing ONLY minimal
+     pinned definitions and the exit theorem signature `:= by sorry` (zero old
+     proof code, zero old helper names).
+   - Hand `cleanroom/` + `cleanroom-challenge.json` + `CLEANROOM_TASK.md` to a
+     **fresh zero-history subagent**, verify it cleanly, and mechanically splice
+     it back (`--mode splice`) whenever it beats the old cluster's tokens & DAG.
+   - For non-pinned `def_layer` clusters whose exit signatures mention the
+     internal `def`, also use `--mode cluster` to inspect external call sites
+     and replace the concrete `def` with a direct existential witness/predicate.
 3. **Weaken over-strong intermediate interfaces (`weaken_interface_candidates`):**
    - If an `open_intermediate` lemma proves $P \land Q$ and `used_projections`
      is `["left"]`, weaken its statement to $P$ and delete the unused proof of $Q$.
