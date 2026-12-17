@@ -945,6 +945,16 @@ def materialize_cleanroom_challenge(
     parts: list[str] = []
     parts.extend(header_lines)
     parts.append("")
+    parts.extend(
+        [
+            "/-!",
+            "# Clean-Room Proof Synthesis Challenge",
+            "",
+            "Self-contained challenge extracted with pinned definitions only and zero legacy proofs.",
+            "-/",
+            "",
+        ]
+    )
     parts.extend(open_lines)
     parts.append("")
     parts.append("-- === PINNED CONTEXT (DO NOT MODIFY DEFINITIONS OR SIGNATURES) ===")
@@ -1007,7 +1017,8 @@ def materialize_cleanroom_challenge(
             f"- **Target budget to beat:** strictly fewer than **{target_cl['total_lines']} lines** and **{target_cl['total_expr_nodes']} kernel DAG nodes**.",
             "",
             "## Rules",
-            "1. Do **NOT** modify anything above `-- === CLEAN-ROOM TARGET ... ===` (pinned definitions & signatures).",
+            "1. Do **NOT** modify any pinned definitions, types, or signatures above `-- === CLEAN-ROOM TARGET ... ===` "
+        "(you may add extra `import` lines at the top only if genuinely needed).",
             "2. Replace `sorry` inside the target theorem(s) with a clean, direct, human-readable proof using Lean 4 / Mathlib.",
             "3. You may add small `private lemma` helpers between the `CLEAN-ROOM TARGET` and `END CLEAN-ROOM TARGET` markers only if they genuinely simplify the proof.",
             "4. No `sorry`, no custom axioms, no `by grind`; keep lines `<= 100` chars and pass `--strict-mathlib-linters` with zero warnings.",
