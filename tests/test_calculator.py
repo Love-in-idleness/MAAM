@@ -176,6 +176,88 @@ class CalculatorTests(unittest.TestCase):
             with self.subTest(key=key, value=value), self.assertRaises(CorpusError):
                 Calculator(Corpus(fixture()), **{key: value})
 
+    def test_explicit_condense_cycles_scc_opt_in(self):
+        data = fixture()
+        data["nodes"].extend([
+            {"name": "cycA", "kind": "definition", "signature": {"p": 1}, "body": {"cycB": 1}},
+            {"name": "cycB", "kind": "definition", "signature": {"p": 1}, "body": {"cycA": 1}},
+            {"name": "selfLoop", "kind": "definition", "signature": {"p": 1}, "body": {"selfLoop": 1, "p": 1}},
+        ])
+        with self.assertRaisesRegex(CorpusError, "cyclic reference graph"):
+            Corpus(data)
+        condensed = Corpus(data, condense_cycles=True)
+        self.assertTrue(condensed.scc_summary["condense_cycles_enabled"])
+        self.assertEqual(condensed.scc_summary["nontrivial_sccs"], 1)
+        self.assertEqual(condensed.scc_summary["self_loops"], 1)
+        self.assertEqual(condensed.scc_summary["vertices_after_scc"], len(data["nodes"]) - 1)
+        calc = Calculator(condensed)
+        self.assertEqual(calc.metadata()["scc_summary"]["nontrivial_sccs"], 1)
+
+    def test_v2_compiler_internal_filtered_from_ranking_but_propagates(self):
+        data = {
+            "schema_version": 2,
+            "corpus_id": "v2-internal-partial",
+            "length_basis": "references",
+            "provenance": {"kind": "synthetic"},
+            "nodes": [
+                {"name": "p", "kind": "primitive"},
+                {
+                    "name": "Demo.partialFn",
+                    "kind": "opaque",
+                    "partial_def": True,
+                    "signature": {"p": 1},
+                    "body": {"p": 1},
+                    "declaration_tokens": 120,
+                    "signature_tokens": 20,
+                    "body_tokens": 99,
+                    "signature_dag_nodes": 5,
+                    "body_dag_nodes": 3,
+                    "split_status": "parsed_simple_declaration",
+                },
+                {
+                    "name": "Demo.main._proof_1",
+                    "kind": "theorem",
+                    "compiler_internal": True,
+                    "signature": {"p": 1},
+                    "body": {"p": 5},
+                    "declaration_tokens": 12,
+                    "signature_tokens": 3,
+                    "body_tokens": 8,
+                    "signature_dag_nodes": 4,
+                    "body_dag_nodes": 16,
+                    "split_status": "parsed_simple_declaration",
+                },
+                {
+                    "name": "Demo.main",
+                    "kind": "theorem",
+                    "compiler_internal": False,
+                    "signature": {"p": 2},
+                    "body": {"Demo.main._proof_1": 2},
+                    "declaration_tokens": 20,
+                    "signature_tokens": 6,
+                    "body_tokens": 13,
+                    "signature_dag_nodes": 6,
+                    "body_dag_nodes": 26,
+                    "split_status": "parsed_simple_declaration",
+                },
+            ],
+        }
+        calc = Calculator(Corpus(data))
+        self.assertEqual([r["name"] for r in calc.rank()["ranking"]], ["Demo.main"])
+        self.assertEqual(calc.metadata()["filtered_compiler_internal_theorems"], 1)
+        # Unwrapped body of Demo.main still expands through Demo.main._proof_1 (2 * (1 + 5) = 12).
+        main_row = calc.evaluate("Demo.main")["assessment"]
+        self.assertEqual(main_row["unwrapped_body"]["exact"], "12")
+        self.assertAlmostEqual(main_row["log2_U_per_source_token"], math.log2(14) / 20)
+        self.assertAlmostEqual(main_row["elab_expansion_ratio"], 26 / 13)
+        # Partial def omits elaboration expansion ratio.
+        partial_row = calc.evaluate("Demo.partialFn")["assessment"]
+        self.assertTrue(partial_row["partial_def"])
+        self.assertIsNone(partial_row["elab_expansion_ratio"])
+        # Opt-in include_compiler_internal restores internal theorem to ranking.
+        calc_all = Calculator(Corpus(data), include_compiler_internal=True)
+        self.assertEqual(len(calc_all.rank()["ranking"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,13 @@
 """Measure frozen complete source portfolios before and after a theory package.
 
-Each route supplies every target. Selection is exact over those finite routes
-only. Formal correctness and the search information boundary are external.
+v2 switches primary accounting from text-byte compressors (`zlib-9`/`bzip2-9`) to
+module-level Lean 4 syntax tokens (`module_lean_syntax_tokens`) and optional strict
+alpha-equivalent kernel DAG nodes (`alpha_kernel_dag_nodes`). Legacy byte metrics
+remain available on opt-in (`include_legacy_bytes=True` / `--legacy-byte-metrics`)
+for comparing against historical v1 archives.
+
+Each route supplies every target. Selection is exact over those finite routes only.
+Formal correctness and the search information boundary are external.
 """
 from __future__ import annotations
 
@@ -12,16 +18,19 @@ from .attribution import portfolio_attribution
 from .common import digest, inside, names, nonempty_string, read_object
 from .compression import measure_sources_flat as measure_sources
 from .corpus import CorpusError
+from .structural_cost import measure_structural_sources
 
-METRICS = ("source_utf8_bytes", "zlib_9_bytes", "bzip2_9_bytes")
+PRIMARY_METRICS = ("module_lean_syntax_tokens",)
+LEGACY_METRICS = ("source_utf8_bytes", "zlib_9_bytes", "bzip2_9_bytes")
+METRICS = PRIMARY_METRICS
 STAGES = ("historical", "prepared", "control", "treatment")
 
 
 def load_study(path: str | Path) -> dict:
     path = Path(path).resolve()
     data = read_object(path)
-    if type(data.get("schema_version")) is not int or data["schema_version"] != 1:
-        raise CorpusError("expected precompression schema_version 1")
+    if type(data.get("schema_version")) is not int or data["schema_version"] not in {1, 2}:
+        raise CorpusError("expected precompression schema_version 1 or 2")
     if data.get("phase") != "precompression_source_portfolios":
         raise CorpusError("expected precompression_source_portfolios phase")
     nonempty_string(data.get("study_id"), "study_id")
@@ -91,7 +100,42 @@ def load_study(path: str | Path) -> dict:
     }
 
 
-def compare_study(path: str | Path) -> dict:
+def _flat_route_measure(
+    sources: dict[str, bytes],
+    *,
+    include_legacy_bytes: bool,
+    kernel_dag_by_module: dict[str, int] | None,
+) -> dict:
+    measured = measure_structural_sources(
+        sources,
+        include_legacy_bytes=include_legacy_bytes,
+        kernel_dag_by_module=kernel_dag_by_module,
+    )
+    row = {
+        "charged_modules": measured["modules"],
+        "module_lean_syntax_tokens": measured["module_lean_syntax_tokens"],
+        "header_tokens": measured["header_tokens"],
+        "total_source_tokens": measured["total_source_tokens"],
+        "source_utf8_bytes": measured["source_utf8_bytes"],
+        "payload_sha256": measured["payload_sha256"],
+    }
+    if "alpha_kernel_dag_nodes" in measured:
+        row["alpha_kernel_dag_nodes"] = measured["alpha_kernel_dag_nodes"]
+    if include_legacy_bytes and "legacy_byte_metrics" in measured:
+        leg = measured["legacy_byte_metrics"]
+        row["serialized_utf8_bytes"] = leg["serialized_utf8_bytes"]
+        row["zlib_9_bytes"] = leg["zlib_9_bytes"]
+        row["bzip2_9_bytes"] = leg["bzip2_9_bytes"]
+        row["roundtrip_verified"] = leg["roundtrip_verified"]
+    return row
+
+
+def compare_study(
+    path: str | Path,
+    *,
+    include_legacy_bytes: bool = False,
+    kernel_dag_by_module: dict[str, int] | None = None,
+) -> dict:
     frozen = load_study(path)
     data, blobs = frozen["manifest"], frozen["blobs"]
     package = set(data["candidate"]["modules"])
@@ -108,11 +152,13 @@ def compare_study(path: str | Path) -> dict:
             ("mandatory", modules | package),
             ("installed", modules - package),
         ):
-            measures[mode] = {
-                "charged_modules": sorted(charged),
-                **measure_sources({m: blobs[m] for m in charged}),
-            }
+            measures[mode] = _flat_route_measure(
+                {m: blobs[m] for m in charged},
+                include_legacy_bytes=include_legacy_bytes,
+                kernel_dag_by_module=kernel_dag_by_module,
+            )
         measured.append({"id": route["id"], "stage": route["stage"], "costs": measures})
+
     available = {
         "historical": {"historical"},
         "prepared": {"historical", "prepared"},
@@ -130,8 +176,19 @@ def compare_study(path: str | Path) -> dict:
             "payload_sha256": best["costs"][mode]["payload_sha256"],
         }
 
+    has_dag = all(
+        "alpha_kernel_dag_nodes" in r["costs"][mode]
+        for r in measured
+        for mode in ("complete", "mandatory", "installed")
+    )
+    active_metrics = list(PRIMARY_METRICS)
+    if has_dag:
+        active_metrics.append("alpha_kernel_dag_nodes")
+    if include_legacy_bytes:
+        active_metrics.extend(LEGACY_METRICS)
+
     metrics = {}
-    for metric in METRICS:
+    for metric in active_metrics:
         selected = {s: select(s, metric) for s in STAGES}
         costs = {s: r["cost"] for s, r in selected.items()}
         required = select("treatment", metric, "mandatory")
@@ -155,8 +212,11 @@ def compare_study(path: str | Path) -> dict:
             },
         }
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "measured_source_portfolios",
+        "primary_metric": "module_lean_syntax_tokens",
+        "secondary_structural_metrics": ["alpha_kernel_dag_nodes"] if has_dag else [],
+        "legacy_byte_metrics_included": bool(include_legacy_bytes),
         "study_id": data["study_id"],
         "candidate": data["candidate"],
         "targets": data["targets"],
@@ -164,18 +224,39 @@ def compare_study(path: str | Path) -> dict:
         "fingerprints": frozen["fingerprints"],
         "routes": measured,
         "metrics": metrics,
-        "formal_verification": "not_run_by_source_measurer",
-        "goal_coverage": "declared_by_manifest; requires independent formal verification",
-        "search_executed": False,
-        "information_separation_established": False,
-        "baseline_search_complete": False,
-        "package_attribution_ready": False,
-        "causal_effect_established": False,
-        "global_minimum_established": False,
-        "selection_scope": "exact over supplied complete routes for each metric and mode",
-        "accounting_scope": (
-            "new source modules jointly encoded once per route; "
-            "common background bytes excluded, import lines retained; dependencies and "
-            "automation must be listed by the caller and audited externally"
-        ),
+        "evidence_scope": {
+            "formal_verification": "not_run_by_source_measurer",
+            "goal_coverage": "declared_by_manifest; requires independent formal verification",
+            "search_executed": False,
+            "causal_effect_established": False,
+            "global_minimum_established": False,
+            "selection_scope": "exact over supplied complete routes for each metric and mode",
+            "accounting_scope": (
+                "module-level Lean syntax tokens (comments, docstrings, whitespace, and header "
+                "imports stripped; variable/notation/macro commands included); named candidate "
+                "package charged once as a whole; common background modules excluded"
+            ),
+        },
     }
+
+
+def read_precompression_report(path: str | Path) -> dict:
+    """Read either a v1 archived or v2 precompression report with normalized scope metadata."""
+    report = read_object(Path(path).resolve())
+    version = report.get("schema_version")
+    if version not in {1, 2}:
+        raise CorpusError(f"unsupported precompression report schema_version: {version!r}")
+    if version == 1:
+        report = dict(report)
+        report.setdefault("primary_metric", "zlib_9_bytes")
+        report.setdefault("legacy_byte_metrics_included", True)
+        report.setdefault("evidence_scope", {
+            "formal_verification": report.get("formal_verification", "not_run_by_source_measurer"),
+            "goal_coverage": report.get("goal_coverage"),
+            "search_executed": bool(report.get("search_executed", False)),
+            "causal_effect_established": bool(report.get("causal_effect_established", False)),
+            "global_minimum_established": bool(report.get("global_minimum_established", False)),
+            "selection_scope": report.get("selection_scope"),
+            "accounting_scope": report.get("accounting_scope"),
+        })
+    return report

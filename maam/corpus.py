@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import gzip
 import hashlib
 import json
+import math
 from pathlib import Path
 
 
@@ -12,10 +13,34 @@ class CorpusError(ValueError):
     pass
 
 
+VALID_KINDS = frozenset({
+    "primitive",
+    "axiom",
+    "definition",
+    "theorem",
+    "conjecture",
+    "opaque",
+    "inductive",
+    "constructor",
+    "recursor",
+    "quotient",
+})
+
+BODY_FORBIDDEN_KINDS = frozenset({"primitive", "axiom", "conjecture"})
+
+
 def natural(value, context: str, *, positive=False) -> int:
     if type(value) is not int or value < (1 if positive else 0):
         raise CorpusError(f"{context} must be a {'positive' if positive else 'non-negative'} integer")
     return value
+
+
+def optional_nonneg_float(value, context: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise CorpusError(f"{context} must be a finite non-negative number")
+    return float(value)
 
 
 def references(obj, context: str) -> dict[str, int]:
@@ -26,6 +51,57 @@ def references(obj, context: str) -> dict[str, int]:
             raise CorpusError(f"{context}: dependency names must be non-empty strings")
         natural(value, f"{context}.{key}", positive=True)
     return dict(obj)
+
+
+def _tarjan_sccs(nodes: list[str], edges: dict[str, dict[str, int]]) -> list[list[str]]:
+    """Iterative Tarjan strongly connected components in deterministic order."""
+    index_counter = 0
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    on_stack: set[str] = set()
+    stack: list[str] = []
+    sccs: list[list[str]] = []
+
+    for start in nodes:
+        if start in indices:
+            continue
+        call_stack: list[tuple[str, list[str], int]] = [(start, sorted(edges[start]), 0)]
+        indices[start] = lowlink[start] = index_counter
+        index_counter += 1
+        stack.append(start)
+        on_stack.add(start)
+
+        while call_stack:
+            v, nbrs, pos = call_stack[-1]
+            if pos < len(nbrs):
+                call_stack[-1] = (v, nbrs, pos + 1)
+                w = nbrs[pos]
+                if w not in indices:
+                    indices[w] = lowlink[w] = index_counter
+                    index_counter += 1
+                    stack.append(w)
+                    on_stack.add(w)
+                    call_stack.append((w, sorted(edges[w]), 0))
+                elif w in on_stack:
+                    if indices[w] < lowlink[v]:
+                        lowlink[v] = indices[w]
+            else:
+                call_stack.pop()
+                if call_stack:
+                    parent = call_stack[-1][0]
+                    if lowlink[v] < lowlink[parent]:
+                        lowlink[parent] = lowlink[v]
+                if lowlink[v] == indices[v]:
+                    comp: list[str] = []
+                    while True:
+                        w = stack.pop()
+                        on_stack.remove(w)
+                        comp.append(w)
+                        if w == v:
+                            break
+                    comp.sort()
+                    sccs.append(comp)
+    return sccs
 
 
 @dataclass(frozen=True)
@@ -39,6 +115,16 @@ class Node:
     body_tokens: int | None
     domain: str | None
     admitted: bool
+    declaration_tokens: int | None = None
+    split_status: str | None = None
+    signature_dag_nodes: int | None = None
+    body_dag_nodes: int | None = None
+    body_compound_dag_nodes: int | None = None
+    body_tree_to_dag_log2: float | None = None
+    body_compound_tree_to_dag_log2: float | None = None
+    partial_def: bool = False
+    compiler_internal: bool = False
+    scc_members: tuple[str, ...] = ()
 
     @property
     def edges(self) -> dict[str, int]:
@@ -48,9 +134,14 @@ class Node:
 
 
 class Corpus:
-    def __init__(self, data: dict):
-        if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 1:
-            raise CorpusError("expected a corpus object with schema_version: 1")
+    def __init__(self, data: dict, *, condense_cycles: bool = False):
+        if (
+            not isinstance(data, dict)
+            or type(data.get("schema_version")) is not int
+            or data["schema_version"] not in {1, 2}
+        ):
+            raise CorpusError("expected a corpus object with schema_version 1 or 2")
+        self.schema_version = data["schema_version"]
         self.corpus_id = data.get("corpus_id")
         if not isinstance(self.corpus_id, str) or not self.corpus_id.strip():
             raise CorpusError("corpus_id is required")
@@ -73,7 +164,7 @@ class Corpus:
             if name in self.nodes:
                 raise CorpusError(f"duplicate declaration: {name}")
             kind = row.get("kind")
-            if kind not in {"primitive", "axiom", "definition", "theorem", "conjecture"}:
+            if kind not in VALID_KINDS:
                 raise CorpusError(f"{name}: invalid kind")
             sig = references(row.get("signature", {}), f"{name}.signature")
             body = row.get("body")
@@ -81,7 +172,7 @@ class Corpus:
                 body = references(body, f"{name}.body")
             if kind == "theorem" and body is None:
                 raise CorpusError(f"{name}: theorem needs a body; use kind=conjecture for an unproved statement")
-            if kind in {"primitive", "axiom", "conjecture"} and body is not None:
+            if kind in BODY_FORBIDDEN_KINDS and body is not None:
                 raise CorpusError(f"{name}: {kind} cannot have a body")
             if kind == "primitive" and sig:
                 raise CorpusError(f"{name}: a primitive boundary cannot have outgoing references")
@@ -90,18 +181,55 @@ class Corpus:
                 natural(st, f"{name}.signature_tokens", positive=True)
             if bt is not None:
                 natural(bt, f"{name}.body_tokens")
+            dt = row.get("declaration_tokens")
+            if dt is not None:
+                natural(dt, f"{name}.declaration_tokens")
+            elif isinstance(row.get("source"), dict) and row["source"].get("tokens") is not None:
+                dt = natural(row["source"]["tokens"], f"{name}.source.tokens")
             if self.length_basis == "source_tokens" and kind != "primitive":
                 if st is None or (body is not None and bt is None):
                     raise CorpusError(f"{name}: source_tokens needs separate signature_tokens and body_tokens")
                 if body is None and bt not in {None, 0}:
                     raise CorpusError(f"{name}: body_tokens given without a body")
-            for field in ("statement", "domain"):
+            for field in ("statement", "domain", "split_status"):
                 if row.get(field) is not None and not isinstance(row[field], str):
                     raise CorpusError(f"{name}.{field} must be a string")
-            if type(row.get("admitted", False)) is not bool:
-                raise CorpusError(f"{name}.admitted must be boolean")
-            self.nodes[name] = Node(name, kind, sig, body, row.get("statement"), st, bt,
-                                    row.get("domain"), row.get("admitted", False))
+            for bfield in ("admitted", "partial_def", "compiler_internal"):
+                if type(row.get(bfield, False)) is not bool:
+                    raise CorpusError(f"{name}.{bfield} must be boolean")
+            sig_dag = row.get("signature_dag_nodes")
+            if sig_dag is not None:
+                natural(sig_dag, f"{name}.signature_dag_nodes")
+            body_dag = row.get("body_dag_nodes")
+            if body_dag is not None:
+                natural(body_dag, f"{name}.body_dag_nodes")
+            body_comp_dag = row.get("body_compound_dag_nodes")
+            if body_comp_dag is not None:
+                natural(body_comp_dag, f"{name}.body_compound_dag_nodes")
+            tree_log2 = optional_nonneg_float(row.get("body_tree_to_dag_log2"), f"{name}.body_tree_to_dag_log2")
+            comp_tree_log2 = optional_nonneg_float(
+                row.get("body_compound_tree_to_dag_log2"), f"{name}.body_compound_tree_to_dag_log2"
+            )
+            self.nodes[name] = Node(
+                name=name,
+                kind=kind,
+                signature=sig,
+                body=body,
+                statement=row.get("statement"),
+                signature_tokens=st,
+                body_tokens=bt,
+                domain=row.get("domain"),
+                admitted=row.get("admitted", False),
+                declaration_tokens=dt,
+                split_status=row.get("split_status"),
+                signature_dag_nodes=sig_dag,
+                body_dag_nodes=body_dag,
+                body_compound_dag_nodes=body_comp_dag,
+                body_tree_to_dag_log2=tree_log2,
+                body_compound_tree_to_dag_log2=comp_tree_log2,
+                partial_def=row.get("partial_def", False),
+                compiler_internal=row.get("compiler_internal", False),
+            )
         # Sorting makes every report and power iteration independent of input row order.
         self.nodes = dict(sorted(self.nodes.items()))
         self.edges = {k: n.edges for k, n in self.nodes.items()}
@@ -113,6 +241,19 @@ class Corpus:
                 if self.nodes[dep].kind == "conjecture":
                     raise CorpusError(f"{source}: cannot use unproved conjecture {dep} as a proved dependency; declare assumptions as axioms")
                 self.users[dep][source] = count
+
+        self.scc_summary: dict = {
+            "condense_cycles_enabled": bool(condense_cycles),
+            "vertices_before_scc": len(self.nodes),
+            "vertices_after_scc": len(self.nodes),
+            "cyclic_components": 0,
+            "nontrivial_sccs": 0,
+            "self_loops": 0,
+            "condensed_components_sample": [],
+        }
+        if condense_cycles:
+            self._condense_sccs()
+
         self.order = self._topological_order()
         try:
             canonical = json.dumps(data, sort_keys=True, ensure_ascii=False,
@@ -121,8 +262,136 @@ class Corpus:
             raise CorpusError(f"corpus contains non-JSON values (e.g. NaN or Infinity): {exc}") from exc
         self.sha256 = hashlib.sha256(canonical.encode()).hexdigest()
 
+    def _condense_sccs(self) -> None:
+        sccs = _tarjan_sccs(list(self.nodes), self.edges)
+        nontrivial = [c for c in sccs if len(c) > 1]
+        self_loops = [c for c in sccs if len(c) == 1 and c[0] in self.edges[c[0]]]
+        if not nontrivial and not self_loops:
+            return
+
+        member_to_rep: dict[str, str] = {}
+        for comp in sccs:
+            rep = comp[0]
+            for m in comp:
+                member_to_rep[m] = rep
+
+        new_nodes: dict[str, Node] = {}
+        sample: list[dict] = []
+        for comp in sccs:
+            rep = comp[0]
+            is_cyclic = len(comp) > 1 or (rep in self.edges[rep])
+            if not is_cyclic:
+                n = self.nodes[rep]
+                new_sig: Counter[str] = Counter()
+                for dep, w in n.signature.items():
+                    new_sig[member_to_rep[dep]] += w
+                new_body = None
+                if n.body is not None:
+                    bc: Counter[str] = Counter()
+                    for dep, w in n.body.items():
+                        bc[member_to_rep[dep]] += w
+                    new_body = dict(bc)
+                new_nodes[rep] = Node(
+                    name=n.name,
+                    kind=n.kind,
+                    signature=dict(new_sig),
+                    body=new_body,
+                    statement=n.statement,
+                    signature_tokens=n.signature_tokens,
+                    body_tokens=n.body_tokens,
+                    domain=n.domain,
+                    admitted=n.admitted,
+                    declaration_tokens=n.declaration_tokens,
+                    split_status=n.split_status,
+                    signature_dag_nodes=n.signature_dag_nodes,
+                    body_dag_nodes=n.body_dag_nodes,
+                    body_compound_dag_nodes=n.body_compound_dag_nodes,
+                    body_tree_to_dag_log2=n.body_tree_to_dag_log2,
+                    body_compound_tree_to_dag_log2=n.body_compound_tree_to_dag_log2,
+                    partial_def=n.partial_def,
+                    compiler_internal=n.compiler_internal,
+                )
+            else:
+                comp_set = set(comp)
+                sig_c: Counter[str] = Counter()
+                body_c: Counter[str] = Counter()
+                any_body = False
+                for m in comp:
+                    nm = self.nodes[m]
+                    for dep, w in nm.signature.items():
+                        if dep not in comp_set:
+                            sig_c[member_to_rep[dep]] += w
+                    if nm.body is not None:
+                        any_body = True
+                        for dep, w in nm.body.items():
+                            if dep not in comp_set:
+                                body_c[member_to_rep[dep]] += w
+                # A condensed cycle with no external edges acts as a primitive sink of length 1.
+                rep_node = self.nodes[rep]
+                has_ext = bool(sig_c or body_c)
+                kind = rep_node.kind if has_ext else "primitive"
+                if kind == "theorem" and not any_body:
+                    kind = "definition"
+                if any_body and kind in BODY_FORBIDDEN_KINDS and kind != "primitive":
+                    kind = "definition"
+                sig_dict = dict(sig_c) if kind != "primitive" else {}
+                body_dict = dict(body_c) if (any_body and kind not in BODY_FORBIDDEN_KINDS) else None
+                st = sum(self.nodes[m].signature_tokens for m in comp) if all(
+                    self.nodes[m].signature_tokens is not None for m in comp
+                ) else None
+                bt = sum(self.nodes[m].body_tokens or 0 for m in comp) if (
+                    body_dict is not None and all(self.nodes[m].body_tokens is not None for m in comp)
+                ) else None
+                dt = sum(self.nodes[m].declaration_tokens for m in comp) if all(
+                    self.nodes[m].declaration_tokens is not None for m in comp
+                ) else None
+                new_nodes[rep] = Node(
+                    name=rep,
+                    kind=kind,
+                    signature=sig_dict,
+                    body=body_dict,
+                    statement=rep_node.statement if len(comp) == 1 else None,
+                    signature_tokens=st,
+                    body_tokens=bt,
+                    domain=rep_node.domain,
+                    admitted=any(self.nodes[m].admitted for m in comp),
+                    declaration_tokens=dt,
+                    split_status=rep_node.split_status if len(comp) == 1 else "scc_condensed",
+                    signature_dag_nodes=(
+                        sum(self.nodes[m].signature_dag_nodes or 0 for m in comp)
+                        if any(self.nodes[m].signature_dag_nodes is not None for m in comp) else None
+                    ),
+                    body_dag_nodes=(
+                        sum(self.nodes[m].body_dag_nodes or 0 for m in comp)
+                        if any(self.nodes[m].body_dag_nodes is not None for m in comp) else None
+                    ),
+                    body_compound_dag_nodes=(
+                        sum(self.nodes[m].body_compound_dag_nodes or 0 for m in comp)
+                        if any(self.nodes[m].body_compound_dag_nodes is not None for m in comp) else None
+                    ),
+                    partial_def=any(self.nodes[m].partial_def for m in comp),
+                    compiler_internal=all(self.nodes[m].compiler_internal for m in comp),
+                    scc_members=tuple(comp),
+                )
+                if len(sample) < 20:
+                    sample.append({"representative": rep, "size": len(comp), "members": comp[:10]})
+
+        self.nodes = dict(sorted(new_nodes.items()))
+        self.edges = {k: n.edges for k, n in self.nodes.items()}
+        self.users = {k: {} for k in self.nodes}
+        for source, edges in self.edges.items():
+            for dep, count in edges.items():
+                self.users[dep][source] = count
+        self.scc_summary.update({
+            "vertices_after_scc": len(self.nodes),
+            "cyclic_components": len(nontrivial) + len(self_loops),
+            "nontrivial_sccs": len(nontrivial),
+            "self_loops": len(self_loops),
+            "condensed_components_sample": sample,
+        })
+
     @classmethod
-    def load(cls, path: str | Path):
+    def load(cls, path: str | Path, *, condense_cycles: bool = False):
         path = Path(path)
         opener = gzip.open if path.name.endswith(".gz") else open
         with opener(path, "rt", encoding="utf-8") as handle:
@@ -138,8 +407,9 @@ class Corpus:
                 head = json.loads(first)
             except ValueError:
                 head = None
-            if isinstance(head, dict) and head.get("record") in {"metadata", "node"}:
+            if isinstance(head, dict) and head.get("record") in {"metadata", "node", "summary"}:
                 meta: dict = {}
+                summary_rec: dict | None = None
                 nodes: list[dict] = []
                 for idx, raw_line in enumerate([first, *handle], start=1):
                     if not raw_line.strip():
@@ -153,6 +423,8 @@ class Corpus:
                     kind_rec = row.get("record")
                     if kind_rec == "metadata":
                         meta = row
+                    elif kind_rec == "summary":
+                        summary_rec = {k: v for k, v in row.items() if k != "record"}
                     elif kind_rec == "node":
                         node = {
                             "name": row.get("name"),
@@ -161,16 +433,34 @@ class Corpus:
                             "body": row.get("body"),
                             "domain": row.get("domain") if row.get("domain") is not None else row.get("module"),
                             "admitted": bool(row.get("admitted", False)) or row.get("name") in {"sorryAx", "Lean.sorryAx"},
+                            "partial_def": bool(row.get("partial_def", False)),
+                            "compiler_internal": bool(row.get("compiler_internal", False)),
                         }
-                        if row.get("statement") is not None:
-                            node["statement"] = row["statement"]
-                        if row.get("signature_tokens") is not None:
-                            node["signature_tokens"] = row["signature_tokens"]
-                        if row.get("body_tokens") is not None:
-                            node["body_tokens"] = row["body_tokens"]
+                        for opt in (
+                            "statement",
+                            "signature_tokens",
+                            "body_tokens",
+                            "declaration_tokens",
+                            "split_status",
+                            "signature_dag_nodes",
+                            "body_dag_nodes",
+                            "body_compound_dag_nodes",
+                            "body_tree_to_dag_log2",
+                            "body_compound_tree_to_dag_log2",
+                        ):
+                            if row.get(opt) is not None:
+                                node[opt] = row[opt]
+                        if "declaration_tokens" not in node and isinstance(row.get("source"), dict):
+                            src = row["source"]
+                            if src.get("tokens") is not None:
+                                node["declaration_tokens"] = src["tokens"]
+                            if "split_status" not in node and src.get("split_status") is not None:
+                                node["split_status"] = src["split_status"]
                         nodes.append(node)
                 provenance = {k: v for k, v in meta.items() if k not in {"record", "schema_version", "corpus_id", "length_basis"}}
                 provenance.setdefault("kind", "lean_export")
+                if summary_rec is not None:
+                    provenance["export_summary"] = summary_rec
                 data = {
                     "schema_version": meta.get("schema_version", 1),
                     "corpus_id": meta.get("corpus_id") or f"lean:{meta.get('module') or path.stem}",
@@ -178,10 +468,10 @@ class Corpus:
                     "provenance": provenance,
                     "nodes": nodes,
                 }
-                return cls(data)
+                return cls(data, condense_cycles=condense_cycles)
             rest = handle.read()
             try:
-                return cls(json.loads(first + rest))
+                return cls(json.loads(first + rest), condense_cycles=condense_cycles)
             except ValueError as exc:
                 raise CorpusError(f"invalid corpus JSON in {path}: {exc}") from exc
 

@@ -19,7 +19,7 @@ reproduction = ["numpy==2.3.5", "scipy==1.17.0", "matplotlib==3.10.8"]
 maam = "maam.cli:main"
 
 [tool.setuptools]
-packages = ["maam"]
+packages = ["maam", "maam.legacy"]
 
 [tool.setuptools.package-data]
-maam = ["Export.lean", "KernelAudit.lean"]
+maam = ["Export.lean", "KernelAudit.lean", "MAAMSyntax.lean"]

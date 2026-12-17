@@ -20,7 +20,8 @@ def export(
     expand_prefixes: list[str],
     source_root: str | Path | None = None,
     revision: str | None = None,
-    unsafe_as_primitive: bool = True,
+    include_non_safe: bool = False,
+    condense_cycles: bool = False,
     self_check: bool = False,
     runner: str = "lake",
     timeout: int = 600,
@@ -60,8 +61,8 @@ def export(
             command += ["--source-root", str(Path(source_root).resolve())]
         if revision is not None:
             command += ["--revision", str(revision)]
-        if unsafe_as_primitive:
-            command.append("--unsafe-as-primitive")
+        if include_non_safe:
+            command.append("--include-non-safe")
         if self_check:
             command.append("--self-check")
         env = os.environ.copy()
@@ -71,7 +72,13 @@ def export(
             env["PATH"] = lean_bin + (os.pathsep + env["PATH"] if env.get("PATH") else "")
             if "LEAN_SYSROOT" not in env:
                 try:
-                    prefix_proc = subprocess.run([executable, "--print-prefix"], capture_output=True, text=True, check=False)
+                    prefix_proc = subprocess.run(
+                        [executable, "--print-prefix"],
+                        cwd=project_path,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
                     if prefix_proc.returncode == 0 and prefix_proc.stdout.strip():
                         env["LEAN_SYSROOT"] = prefix_proc.stdout.strip()
                 except OSError:
@@ -117,7 +124,7 @@ def export(
         encoded = ("\n".join(lines) + "\n").encode("utf-8")
         temp_path.write_bytes(encoded)
 
-        corpus = Corpus.load(temp_path)  # Never label malformed or cyclic export data as a successful corpus.
+        corpus = Corpus.load(temp_path, condense_cycles=condense_cycles)  # Reject cyclic graphs unless explicitly condensed.
         try:
             os.link(temp_path, output_path)
         except FileExistsError as exc:

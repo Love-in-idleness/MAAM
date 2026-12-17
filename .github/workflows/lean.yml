@@ -52,7 +52,7 @@ jobs:
           import json
           def read(path):
               with open(path) as stream:
-                  return {r.get('name', '@metadata'): r for line in stream if (r := json.loads(line))}
+                  return {r.get('name') or f"@{r.get('record', 'metadata')}": r for line in stream if (r := json.loads(line))}
           assert read('data/native.jsonl') == read('data/interpreted.jsonl'), 'native export changed measurements'
           print('Native and interpreted exports agree, including source ranges and multiplicities.')
           PY

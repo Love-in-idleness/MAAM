@@ -48,30 +48,35 @@ class CoreAndIndexRegressionTests(unittest.TestCase):
             proc = subprocess.run(
                 [sys.executable, "-I", "-c",
                  "import sys; sys.path.insert(0, sys.argv[1]); "
-                 "import maam.common, maam.compression, maam.precompression, "
+                 "import maam.common, maam.compression, maam.structural_cost, maam.precompression, "
                  "maam.lake_project, maam.external_discovery, maam.external_audit, "
-                 "maam.external_accounting, maam.cross_paper_reuse, maam.ablation",
+                 "maam.external_accounting, maam.cross_paper_reuse, maam.macro_mining, "
+                 "maam.palomar_adapter, maam.ablation",
                  temp],
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_modern_evaluation_layer_has_no_reverse_dependency_on_legacy_modules(self):
-        forbidden = {"migration", "theory"}
+        forbidden = {"migration", "theory", "baseline", "reuse", "legacy"}
         for name in (
             "common.py",
             "compression.py",
+            "structural_cost.py",
             "precompression.py",
             "lake_project.py",
             "external_discovery.py",
             "external_audit.py",
             "external_accounting.py",
             "cross_paper_reuse.py",
+            "macro_mining.py",
+            "palomar_adapter.py",
         ):
             tree = ast.parse((ROOT / "maam" / name).read_text(encoding="utf-8"), filename=name)
             for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.level >= 1:
-                    self.assertNotIn(node.module, forbidden, f"maam/{name} should not import .{node.module}")
+                if isinstance(node, ast.ImportFrom) and node.level >= 1 and node.module:
+                    top = node.module.split(".")[0]
+                    self.assertNotIn(top, forbidden, f"maam/{name} should not import .{node.module}")
 
     def test_data_fingerprints_match_enforces_data_and_allows_code_evolution(self):
         rec = {"suite_sha256": "a" * 64, "source_sha256": {"M": "b" * 64}, "checker_sha256": "1" * 64}

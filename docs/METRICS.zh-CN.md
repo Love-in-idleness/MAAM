@@ -14,9 +14,9 @@ U(u) = \sum_v w(u, v)\,U(v), \qquad U(g) = 1 \quad (g \text{ 为原始节点}).
 
 分别对命题类型与证明体求和得到 `Us` 与 `Ub`。引用定理时会展开其类型与证明体的合计长度，符合论文图模型。该过程只做递归引用代换，不做 beta 归约、最优定义搜索或最短证明搜索。
 
-- 通用 JSON 语料接口拒绝含环数据。
-- 独立的 Mathlib 全库复现管线按论文先收缩强连通分量（SCC），删除内部边、合并外部重数，并记录分量大小（这是图统计约定，不表示把递归程序展开成有限字符串）。
-- 整包压缩计量（[COMPRESSED_PACKAGES.md](archive/COMPRESSED_PACKAGES.md)）是使用规范 JSON 与标准库压缩器（`zlib`/`bzip2`）的独立工具，不替代下述论文指标。
+- 通用 JSON 语料接口默认严格拒绝含环图（`condense_cycles=False`）；仅在显式传入 `--condense-cycles` 时执行 Tarjan SCC 收缩并记录 `scc_summary`。
+- Lean 导出器（`maam/Export.lean`）默认跳过非 `safe` 声明（`info.isUnsafe || info.isPartial`，覆盖全部编译器 `*._unsafe_rec` 递归桩），依托 Lean 内核入库序天然保证 DAG 严格无环；用户手写的 `partial def`（`.opaqueInfo` 空壳）独立标记 `partial_def: true`，编译器生成的内部辅助定理（`_proof_1`、`match_1`、`eq_1`）标记 `compiler_internal: true`（保留在图中确保 `U`/`I1` 闭合传播，默认在具名定理排行榜中过滤）。
+- 固定目标组合与跨论文复用账本默认采用**模块级 Lean 4 语法 token**（`module_lean_syntax_tokens`，剥离注释、docstring、空白与文件头 `import`，但完整计入 `variable`/`notation`/`macro`）与**严格 α-等价内核 DAG 节点数**（`alpha_kernel_dag_nodes`，透明跳过 `.mdata` 并归一化 binder 名）；旧 `zlib-9`/`bzip2-9` 字节指标仅作为 `--legacy-byte-metrics` 历史兼容选项保留。
 
 ## 论文指标（[ABFM §5](https://arxiv.org/html/2603.20396v1#S5)）
 
@@ -26,8 +26,8 @@ I_0 = \frac{W_b}{W_s}, \qquad
 I_{\mathrm{primitive}} = \frac{U_b}{U_s}.
 ```
 
-- **长度口径**：`references` 模式以类型与证明体中的引用次数作为 `Ws`、`Wb`；`source_tokens` 模式使用调用方提供的源码 token 数。同一语料内不可混用。
-- **边界与空值**：原始边界节点约定 `Ws = Us = 1`、`Wb = Ub = 0`；无证明体的公理不视为已证定理；猜想的证明长度为 `null`，故 `T0`、`I0` 与综合分为 `null`（分母为零时亦然）。
+- **长度口径（严守同量纲）**：`T0`、`I0`、`I1` 在 `references` 同单位口径下定义，保证展开量 `U` 与包装量 `W` 量纲一致。v2 导出额外单列经验斜率 `log2_U_per_source_token = log2(U) / declaration_tokens`（绝不与 `T0` 混称）；历史 `source_tokens` 语料仍兼容并显式给出混合量纲提示。
+- **边界与空值**：原始边界节点约定 `Ws = Us = 1`、`Wb = Ub = 0`；无证明体的公理不视为已证定理；猜想的证明长度为 `null`，故 `T0`、`I0` 与综合分为 `null`（分母为零时亦然）；对 `partial_def = true` 的 `.opaqueInfo` 空壳（内核值仅为 `Inhabited.default`），策略膨胀比 $\rho_{\mathrm{elab}} = W_b^{\mathrm{dag}} / W_b^{\mathrm{tok}}$ 留空（`null`）。
 
 ## PageRank 与相对分
 
@@ -71,6 +71,11 @@ E_F(P) = \frac{m_F(P)}{l(P)}.
 ```
 
 没有公理或无前提规则支撑的循环无法自证（不可导出时返回 `null`）。该算法在给定的有限**树证明**空间求精确最小值（重复子证明重复计费），并非 DAG 共享子证明最优化或全局形式系统最小值，也不会自动混入 `score`。
+
+## 实验性宏集挖掘与可因子化压缩债（`maam mine-macros`）
+
+- **贪心候选宏集 $\hat M$**：最优宏集选择等价于 NP-hard 的最小文法问题。`maam/macro_mining.py` 计算启发式贪心候选集 $\hat M$ 并报告 4 种遍历序的 Jaccard 稳定度（`global_optimum_claimed: false`）。双策略内联启发式 $\Delta_{\mathrm{inline}}(v)$（取直接展开与逐调用者局部 `have` 复制的较小值）严格限定作用于证明体显式引用的 `open_intermediate` 定理，严禁作用于 `def`/`structure`/`inductive`、`root_target`/`statement_pinned` 契约以及 `@[simp]`/`instance`/`@[ext]`/`@[grind]` 等隐式自动化宏。
+- **压缩债（可因子化冗余）**：以非原始复合子项的树/DAG 冗余比（`body_compound_tree_to_dag_log2`）、源码局部归一化 n-gram 重复度、死代码比例与未引用导入刻画压缩债，绝不误伤精妙短小的直接证明。
 
 ## 已知解释边界
 

@@ -3,7 +3,7 @@
 Delegates to three focused Layer 2 modules:
 - `maam.external_discovery`: cohort discovery, dependency closure, verified blob loading
 - `maam.external_audit`: Lean toolchain resolution, `KernelAudit.lean` execution, stratified axioms
-- `maam.external_accounting`: joint `zlib-9`/`bzip2-9` compression ledgers & amortization curves
+- `maam.external_accounting`: module-level structural cost ledgers (`module_lean_syntax_tokens` + `alpha_kernel_dag_nodes`) & amortization curves
 """
 from __future__ import annotations
 

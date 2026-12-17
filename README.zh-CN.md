@@ -34,7 +34,7 @@ python -m maam rank --corpus examples/toy_corpus.json --format text
 
 ## 当前进展
 
-- **已实现**：四管道解耦架构：（1）独立证明压缩 Skill（`skills/compress-lean-proofs/`，经 `.agents/skills.json` 自动发现），承担死声明裁剪、冗余导入收敛、局部压缩、跨模块共享引理抽取与 Challenge-Solution 内核核验；（2）瘦身后的 MAAM 纯评价与核算核心（静态指标、Lean 导出、同态/核迁移、包消融、`maam precompression` 整包分账、`maam external-reuse` 跨论文审计与离线 `zlib`/`bzip2` 整包计量）；（3）可复现 Release 图表生成脚本（`scripts/generate_release_charts.py`）。全部历史 `experiments/`、原始 `results/` 与 `reports/` 永久保存于 `archive/experiments` 分支，拆分前的一体版本封存于 `v0.1.0` Release，跑通结果包与可视化图表发布在 GitHub Release（`v0.2.0`+）。
+- **已实现**：四管道解耦架构：（1）独立证明压缩 Skill（`skills/compress-lean-proofs/`，经 `.agents/skills.json` 自动发现），承担死声明裁剪、冗余导入收敛、局部压缩、跨模块共享引理抽取与 Challenge-Solution 内核核验；（2）MAAM 只读结构化评价与核算核心（同量纲静态几何指标、基于共享 `MAAMSyntax.lean` 的安全过滤 Lean 4 导出、严格 α-等价 DAG 内核审计、`precompression` 与 `external-reuse` 模块级结构主账本及 `--legacy-byte-metrics` 历史兼容开关、实验性 `mine-macros` 贪心宏集与可因子化压缩债、`palomar-inspect` Palomar/`comparator` 适配以及隔离于 `maam/legacy/` 的兼容层）；（3）可复现 Release 图表生成脚本（`scripts/generate_release_charts.py`）。全部历史 `experiments/`、原始 `results/` 与 `reports/` 永久保存于 `archive/experiments` 分支，拆分前的一体版本封存于 `v0.1.0` Release，跑通结果包与可视化图表发布在 GitHub Release（`v0.2.0`+）。
 - **已观测**：在 M1 同态/核参考迁移中，局部证明体从 `77` 缩至 `29` 个源码 token，但计入候选包后非共享源码从 `89` 增至 `353` token；在四题群论基准（[examples/hom_kernel_compression/](examples/hom_kernel_compression/)）上，独立 Skill 将基线证明从 `1985` 压至 `1651` token（净减 `980` UTF-8 字节，归档版 `zlib-9` `1786 → 1660` 字节），并经只读交接通过 `maam precompression` 核验。完整验证 JSON 与结果图表见 `v0.2.0` Release 附件及 `archive/experiments` 分支。
 - **未完成**：旧工具基线充分优化、严格因果概念归因、大范围预留任务迁移、自动多轮候选搜索与学习闭环验收仍待完成。
 

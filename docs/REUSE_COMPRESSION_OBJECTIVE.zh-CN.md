@@ -2,7 +2,7 @@
 
 [English](REUSE_COMPRESSION_OBJECTIVE.md) | [研究计划](RESEARCH_PLAN.zh-CN.md)
 
-**当前状态（2026-10-29）：**本文件是当前阶段的研究入口，明确主问题、完整成本边界、选证规则、验收情形与停止条件。本阶段交付仅限文档定稿，不新增任务、计量入口、模型调用或实验预算。
+**当前状态（2026-10-29；2026-12-17 v2.1 结构口径更新）：**本文件是当前阶段的研究入口。自 MAAM v2.1 起，[maam/precompression.py](../maam/precompression.py) 与 [maam/external_accounting.py](../maam/external_accounting.py) 的主成本账本已切换为**模块级 Lean 4 语法 token**（`module_lean_syntax_tokens`）与**严格 α-等价内核 DAG 节点数**（`alpha_kernel_dag_nodes`），消除变量名长短与字节压缩器窗口偏差；下文所述的规范 JSON `zlib-9`/`bzip2-9` 口径作为 `--legacy-byte-metrics` 历史归档兼容选项保留。
 
 ## 主问题
 

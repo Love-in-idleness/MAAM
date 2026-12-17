@@ -14,9 +14,9 @@ U(u) = \sum_v w(u, v)\,U(v), \qquad U(g) = 1 \quad (g \text{ primitive}).
 
 Summing separately over signature and body references gives `Us` and `Ub`. Referencing a theorem expands its combined signature-and-body length, following the paper's graph model. This is purely recursive reference substitution — it does not perform beta reduction, search for optimal definitions, or find shortest proofs.
 
-- The general JSON corpus interface rejects cycles.
-- The separate full-library Mathlib reproduction pipeline condenses strongly connected components (SCCs), removes internal edges, sums external multiplicities, and records each node's component size.
-- Whole-package compression ([COMPRESSED_PACKAGES.md](archive/COMPRESSED_PACKAGES.md)) is an independent sidecar using canonical JSON and standard-library compressors (`zlib`/`bzip2`); it does not replace the paper metrics below.
+- The general JSON corpus interface rejects cycles by default (`condense_cycles=False`); callers can explicitly opt in to Tarjan SCC condensation (`--condense-cycles`) for legacy/unfiltered graphs, recording `scc_summary`.
+- Lean exports (`maam/Export.lean`) skip non-`safe` declarations (`info.isUnsafe || info.isPartial`, including compiler `*._unsafe_rec` stubs) by default so Lean's kernel ordering guarantees strict DAG acyclicity; user `partial def` `.opaqueInfo` stubs are flagged `partial_def: true` and compiler-generated helpers (`_proof_1`, `match_1`, `eq_1`) are flagged `compiler_internal: true` (retained for exact `U`/`I1` propagation, excluded from theorem ranking by default).
+- Fixed-goal portfolio and cross-paper cost ledgers use **module-level Lean 4 syntax tokens** (`module_lean_syntax_tokens`, stripping comments, docstrings, whitespace, and header `import` lines while retaining `variable`/`notation`/`macro`) and **strict alpha-equivalent kernel DAG nodes** (`alpha_kernel_dag_nodes`, `mdata`-transparent and binder-name normalized). Legacy byte compressors (`zlib-9`/`bzip2-9`) are opt-in via `--legacy-byte-metrics` only.
 
 ## Paper Metrics ([ABFM §5](https://arxiv.org/html/2603.20396v1#S5))
 
@@ -26,8 +26,8 @@ I_0 = \frac{W_b}{W_s}, \qquad
 I_{\mathrm{primitive}} = \frac{U_b}{U_s}.
 ```
 
-- **Length conventions**: `references` mode sets `Ws` and `Wb` to signature and body reference counts; `source_tokens` mode uses caller-supplied token counts. Do not mix modes in one corpus.
-- **Boundary & missing values**: Primitive nodes use `Ws = Us = 1`, `Wb = Ub = 0`. Axioms have no body and are not treated as proved theorems. Conjectures have `null` body lengths, so `T0`, `I0`, and overall scores are `null` (as are ratios with zero denominators).
+- **Length conventions (unit consistency)**: `T0`, `I0`, and `I1` stay in the homogeneous `references` basis so numerator `U` and denominator `W` share the same unit. In v2 exports, `log2_U_per_source_token = log2(U) / declaration_tokens` is reported separately as an empirical scaling slope (never conflated with `T0`). Legacy `source_tokens` corpora remain supported with an explicit mixed-unit note.
+- **Boundary & missing values**: Primitive nodes use `Ws = Us = 1`, `Wb = Ub = 0`. Axioms have no body and are not treated as proved theorems. Conjectures have `null` body lengths, so `T0`, `I0`, and overall scores are `null` (as are ratios with zero denominators). For `partial_def = true` opaque stubs (kernel value `Inhabited.default`), elaboration expansion ratio $\rho_{\mathrm{elab}} = W_b^{\mathrm{dag}} / W_b^{\mathrm{tok}}$ is omitted (`null`).
 
 ## PageRank and Relative Score
 
@@ -71,6 +71,11 @@ E_F(P) = \frac{m_F(P)}{l(P)}.
 ```
 
 Cycles without an axiom or premise-free rule cannot prove themselves (underivable statements return `null`). This computes the exact minimum in the supplied finite **tree-proof** space (repeated subproofs are charged repeatedly); it is not DAG subproof sharing or a global minimum over all formal systems, and is not mixed into `score`.
+
+## Experimental Macro Mining & Factorable Compression Debt (`maam mine-macros`)
+
+- **Greedy candidate macro set $\hat M$**: Optimal macro selection is equivalent to the NP-hard smallest-grammar problem. `maam/macro_mining.py` computes a heuristic greedy candidate set $\hat M$ with 4-order Jaccard stability diagnostics (`global_optimum_claimed: false`). Its dual-strategy inline heuristic $\Delta_{\mathrm{inline}}(v)$ (minimum of direct expansion vs. per-caller local `have` copy) is restricted strictly to explicit proof-body `open_intermediate` theorems—never touching `def`/`structure`/`inductive`, `root_target`/`statement_pinned` contracts, or implicit automation macros (`@[simp]`, `instance`, `@[ext]`, `@[grind]`).
+- **Compression debt (factorable redundancy)**: Quantifies non-primitive compound tree-to-DAG redundancy (`body_compound_tree_to_dag_log2`), local normalized token repetition, dead declarations, and unreferenced imports—never penalizing concise direct proofs with zero internal redundancy.
 
 ## Known Interpretive Limits
 

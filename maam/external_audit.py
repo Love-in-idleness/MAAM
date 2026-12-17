@@ -8,8 +8,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
-from .common import CORE_AXIOMS, KERNEL_AUDITOR, read_object
+from .common import CORE_AXIOMS, KERNEL_AUDITOR, inside, read_object
 from .corpus import CorpusError
 from .external_discovery import topological_order
 from .lake_project import resolve_lean_search_paths, toolchain_sysroot
@@ -88,9 +89,12 @@ def audit_paper_lean(
         work = Path(tmp)
         env["LEAN_PATH"] = os.pathsep.join([str(work), *(str(p) for p in search_paths)])
 
+        needed_pkg = list(paper.get("package_import_closure", []))
+        needed_paper = sorted(paper_mods)
+        compile_seconds_by_module: dict[str, float] = {}
+        source_entries: list[dict] = []
+
         if compile_in_temp:
-            needed_pkg = paper.get("package_import_closure", [])
-            needed_paper = sorted(paper_mods)
             deps_map = {
                 **{m: pkg_mods[m]["imports"] for m in needed_pkg},
                 **{m: paper_mods[m]["imports"] for m in needed_paper},
@@ -102,8 +106,10 @@ def audit_paper_lean(
                 src_file = work / rel.with_suffix(".lean")
                 src_file.parent.mkdir(parents=True, exist_ok=True)
                 src_file.write_bytes(blob)
+                source_entries.append({"moduleName": mod, "path": str(src_file)})
             for mod in compile_order:
                 rel = Path(*mod.split("."))
+                t0 = time.perf_counter()
                 try:
                     proc = subprocess.run(
                         [executable, "-o", str(rel.with_suffix(".olean")), str(rel.with_suffix(".lean"))],
@@ -116,22 +122,50 @@ def audit_paper_lean(
                     )
                 except subprocess.TimeoutExpired as exc:
                     raise CorpusError(f"Lean compilation timed out for {pid}:{mod} after {timeout}s") from exc
+                elapsed = round(time.perf_counter() - t0, 6)
+                compile_seconds_by_module[mod] = elapsed
                 if proc.returncode != 0:
                     raise CorpusError(
                         f"Lean compilation failed for {pid}:{mod}:\n{(proc.stdout + proc.stderr)[-4000:]}"
                     )
+        else:
+            def _resolve_mod_source(base_root: Path, mod_entry: dict, mod_name: str) -> Path | None:
+                raw_p = mod_entry.get("path")
+                if not isinstance(raw_p, str) or not raw_p:
+                    return None
+                p = Path(raw_p)
+                if p.is_absolute():
+                    return p if p.is_file() else None
+                try:
+                    resolved = inside(base_root, raw_p, mod_name)
+                except CorpusError:
+                    return None
+                return resolved if resolved.is_file() else None
+
+            for mod in sorted(set(needed_pkg)):
+                if mod in pkg_mods:
+                    sp = _resolve_mod_source(pkg_root, pkg_mods[mod], mod)
+                    if sp is not None:
+                        source_entries.append({"moduleName": mod, "path": str(sp)})
+            for mod in needed_paper:
+                sp = _resolve_mod_source(paper_root, paper_mods[mod], mod)
+                if sp is not None:
+                    source_entries.append({"moduleName": mod, "path": str(sp)})
 
         audit_in = work / "external-audit-input.json"
         audit_out = work / "external-audit-output.json"
         cfg = {
             "moduleNames": sorted(paper_mods),
+            "auditedModules": sorted(paper_mods),
             "packagePrefixes": pkg["prefixes"],
             "paperPrefixes": paper_prefixes,
             "allowedCoreAxioms": policy.get("core_axioms", list(CORE_AXIOMS)),
             "declaredAssumptionAxioms": policy.get("declared_assumption_axioms", []),
             "declaredAssumptionPrefixes": policy.get("declared_assumption_prefixes", []),
+            "sources": source_entries,
         }
         audit_in.write_text(json.dumps(cfg), encoding="utf-8")
+        t_audit = time.perf_counter()
         try:
             proc = subprocess.run(
                 [executable, "--run", str(EXTERNAL_AUDITOR.resolve()), str(audit_in), str(audit_out)],
@@ -144,12 +178,20 @@ def audit_paper_lean(
             )
         except subprocess.TimeoutExpired as exc:
             raise CorpusError(f"KernelAudit.lean timed out for {pid} after {timeout}s") from exc
+        audit_seconds = round(time.perf_counter() - t_audit, 6)
         if proc.returncode != 0 or not audit_out.is_file():
             raise CorpusError(
                 f"KernelAudit.lean failed for {pid}:\n{(proc.stdout + proc.stderr)[-4000:]}"
             )
         audit = read_object(audit_out)
         audit["toolchain_banner"] = version_str
+        audit["compile_timing"] = {
+            "compiled_in_temp": bool(compile_in_temp),
+            "compile_seconds_by_module": compile_seconds_by_module,
+            "total_compile_seconds": round(sum(compile_seconds_by_module.values()), 6) if compile_in_temp else None,
+            "kernel_audit_seconds": audit_seconds,
+            "scope": "local_wall_clock_observation_not_fingerprinted",
+        }
         return audit
 
 

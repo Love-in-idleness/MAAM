@@ -2,7 +2,7 @@
 
 [简体中文](REUSE_COMPRESSION_OBJECTIVE.zh-CN.md) | [Research Plan](RESEARCH_PLAN.md)
 
-**Status (2026-10-29):** Current research entry point. This phase establishes the primary question, full-cost accounting boundary, proof-selection policy, and stopping criteria as documentation, without adding new tasks, measurement entry points, model calls, or experimental budgets.
+**Status (2026-10-29; v2.1 Structural Accounting Update 2026-12-17):** Current research entry point. In MAAM v2.1, primary whole-package cost accounting in [maam/precompression.py](../maam/precompression.py) and [maam/external_accounting.py](../maam/external_accounting.py) uses **module-level Lean 4 syntax tokens** (`module_lean_syntax_tokens`) and **strict alpha-equivalent kernel DAG nodes** (`alpha_kernel_dag_nodes`), eliminating variable-name length and sliding-window byte-compressor artifacts. The original canonical-JSON `zlib-9`/`bzip2-9` encoding documented below remains preserved under `--legacy-byte-metrics` for historical archive replay.
 
 ## Primary Question
 

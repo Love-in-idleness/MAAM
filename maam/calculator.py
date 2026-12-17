@@ -29,15 +29,34 @@ def direct_metrics(signature_wrapped: int, body_wrapped: int | None,
 
 class Calculator:
     def __init__(self, corpus: Corpus, *, alpha=0.85, beta=0.5, smoothing=1e-12,
-                 tolerance=1e-12, max_iterations=1000):
+                 tolerance=1e-12, max_iterations=1000, include_compiler_internal=False):
         if not math.isfinite(beta) or not 0 <= beta <= 1:
             raise CorpusError("beta must satisfy 0 <= beta <= 1")
         if not math.isfinite(smoothing) or not 0 < smoothing < 1:
             raise CorpusError("smoothing must satisfy 0 < smoothing < 1")
         self.corpus = corpus
-        self.parameters = {"alpha": alpha, "beta": beta, "smoothing": smoothing,
-                           "normalisation": "log1p_divide_by_corpus_max",
-                           "score": "I1_midrank_percentile_among_eligible_theorems"}
+        self.include_compiler_internal = bool(include_compiler_internal)
+        self._emit_v2_fields = (
+            corpus.schema_version >= 2
+            or "export_summary" in corpus.provenance
+            or any(
+                n.declaration_tokens is not None
+                or n.signature_dag_nodes is not None
+                or n.body_dag_nodes is not None
+                or n.partial_def
+                or n.compiler_internal
+                for n in corpus.nodes.values()
+            )
+        )
+        self.parameters = {
+            "alpha": alpha,
+            "beta": beta,
+            "smoothing": smoothing,
+            "normalisation": "log1p_divide_by_corpus_max",
+            "score": "I1_midrank_percentile_among_eligible_theorems",
+        }
+        if self._emit_v2_fields or self.include_compiler_internal:
+            self.parameters["include_compiler_internal"] = self.include_compiler_internal
         self.raw = {}
         totals: dict[str, int | None] = {}
         depths = {}
@@ -61,6 +80,19 @@ class Calculator:
             totals[name] = total
             ws, wb = corpus.lengths(n)
             wt = ws + wb if wb is not None else None
+            total_summary = integer_summary(total) if total is not None else None
+            log2_u_per_tok = (
+                (total_summary["log2"] / n.declaration_tokens)
+                if (total_summary is not None and total_summary["log2"] is not None
+                    and n.declaration_tokens is not None and n.declaration_tokens > 0)
+                else None
+            )
+            elab_ratio = (
+                (n.body_dag_nodes / n.body_tokens)
+                if (not n.partial_def and n.body_dag_nodes is not None
+                    and n.body_tokens is not None and n.body_tokens > 0)
+                else None
+            )
             notes = []
             if n.kind == "conjecture":
                 notes.append("unproved: no proof-dependent interest score is available")
@@ -68,12 +100,18 @@ class Calculator:
                 notes.append("zero wrapped signature length under this measurement convention; I0 is undefined")
             if taints[name]:
                 notes.append("admitted/sorry dependency: not eligible for a theorem score")
-            self.raw[name] = {
+            if n.partial_def:
+                notes.append("partial_def opaque stub: kernel value is Inhabited.default; elaboration ratio omitted")
+            if n.compiler_internal and not self.include_compiler_internal:
+                notes.append("compiler-generated internal declaration: retained in graph but excluded from theorem ranking")
+            if corpus.length_basis == "source_tokens" and n.kind != "primitive":
+                notes.append("T0 mixes primitive reference expansion U with source-token wrapped length")
+            row = {
                 "name": name, "kind": n.kind, "statement": n.statement,
                 "wrapped_signature": ws, "wrapped_body": wb,
                 "unwrapped_signature": integer_summary(us) if us is not None else None,
                 "unwrapped_body": integer_summary(ub) if ub is not None else None,
-                "unwrapped_total": integer_summary(total) if total is not None else None,
+                "unwrapped_total": total_summary,
                 "depth": depths[name], "T0": ratio(total, wt), "I0": ratio(wb, ws),
                 "primitive_proof_to_statement": ratio(ub, us),
                 "direct_users": len(corpus.users[name]),
@@ -82,6 +120,21 @@ class Calculator:
                                         if corpus.nodes[u].domain}),
                 "admitted_dependency": taints[name], "notes": notes,
             }
+            if self._emit_v2_fields:
+                row.update({
+                    "log2_U_per_source_token": log2_u_per_tok,
+                    "declaration_tokens": n.declaration_tokens,
+                    "split_status": n.split_status,
+                    "signature_dag_nodes": n.signature_dag_nodes,
+                    "body_dag_nodes": n.body_dag_nodes,
+                    "body_compound_dag_nodes": n.body_compound_dag_nodes,
+                    "body_tree_to_dag_log2": n.body_tree_to_dag_log2,
+                    "body_compound_tree_to_dag_log2": n.body_compound_tree_to_dag_log2,
+                    "elab_expansion_ratio": elab_ratio,
+                    "partial_def": n.partial_def,
+                    "compiler_internal": n.compiler_internal,
+                })
+            self.raw[name] = row
         # Conjectures, undefined ratios and admitted proofs do not supply interest evidence.
         available = {k: v for k, v in self.raw.items()
                      if v["T0"] is not None and v["I0"] is not None and not v["admitted_dependency"]}
@@ -96,7 +149,17 @@ class Calculator:
                     for k in corpus.nodes}
         pi, self.convergence = pagerank(corpus.edges, teleport, alpha=alpha,
                                         tolerance=tolerance, max_iterations=max_iterations)
-        eligible = {k: pi[k] for k in available if corpus.nodes[k].kind == "theorem"}
+        self.filtered_compiler_internal_theorems = sum(
+            1 for k in available
+            if corpus.nodes[k].kind == "theorem"
+            and corpus.nodes[k].compiler_internal
+            and not self.include_compiler_internal
+        )
+        eligible = {
+            k: pi[k] for k in available
+            if corpus.nodes[k].kind == "theorem"
+            and (self.include_compiler_internal or not corpus.nodes[k].compiler_internal)
+        }
         scores = percentiles(eligible)
         self.cohort_size = len(scores)
         for k, v in self.raw.items():
@@ -109,16 +172,23 @@ class Calculator:
                 v["notes"].append("small comparison cohort: this percentile is not a calibrated judgement of mathematical value")
 
     def metadata(self) -> dict:
-        return {"corpus_id": self.corpus.corpus_id, "corpus_sha256": self.corpus.sha256,
-                "length_basis": self.corpus.length_basis, "nodes": len(self.corpus.nodes),
-                "comparison_theorems": self.cohort_size, "provenance": self.corpus.provenance,
-                "parameters": self.parameters, "pagerank": self.convergence,
-                "measurement_status": ("paper_alternative_reference_length" if self.corpus.length_basis == "references"
-                                       else "caller_supplied_source_token_lengths"),
-                "interpretation": "relative research heuristic; not an objective probability of mathematical interest",
-                "formal_correctness": "not checked by the Python calculator; inspect corpus provenance",
-                "sources": ["https://arxiv.org/html/2603.20396v1#S5",
-                            "https://arxiv.org/abs/2604.06107v1"]}
+        meta = {
+            "corpus_id": self.corpus.corpus_id, "corpus_sha256": self.corpus.sha256,
+            "length_basis": self.corpus.length_basis, "nodes": len(self.corpus.nodes),
+            "comparison_theorems": self.cohort_size, "provenance": self.corpus.provenance,
+            "parameters": self.parameters, "pagerank": self.convergence,
+            "measurement_status": ("paper_alternative_reference_length" if self.corpus.length_basis == "references"
+                                   else "caller_supplied_source_token_lengths"),
+            "interpretation": "relative research heuristic; not an objective probability of mathematical interest",
+            "formal_correctness": "not checked by the Python calculator; inspect corpus provenance",
+            "sources": ["https://arxiv.org/html/2603.20396v1#S5",
+                        "https://arxiv.org/abs/2604.06107v1"],
+        }
+        if self._emit_v2_fields or self.filtered_compiler_internal_theorems > 0:
+            meta["filtered_compiler_internal_theorems"] = self.filtered_compiler_internal_theorems
+        if self._emit_v2_fields or self.corpus.scc_summary.get("condense_cycles_enabled"):
+            meta["scc_summary"] = self.corpus.scc_summary
+        return meta
 
     def evaluate(self, name: str) -> dict:
         if name not in self.raw:

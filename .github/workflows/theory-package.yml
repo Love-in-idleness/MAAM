@@ -4,6 +4,8 @@ on:
     paths:
       - 'maam/common.py'
       - 'maam/theory.py'
+      - 'maam/legacy/**'
+      - 'maam/MAAMSyntax.lean'
       - 'maam/KernelAudit.lean'
       - 'maam/cli.py'
       - 'experiments/hom_kernel/**'
@@ -13,6 +15,8 @@ on:
     paths:
       - 'maam/common.py'
       - 'maam/theory.py'
+      - 'maam/legacy/**'
+      - 'maam/MAAMSyntax.lean'
       - 'maam/KernelAudit.lean'
       - 'experiments/hom_kernel/**'
       - 'scripts/check_theory_package.py'

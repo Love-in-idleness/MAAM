@@ -34,5 +34,6 @@ python -m maam score --corpus data/hyperreal-local.json --name Hyperreal.infinit
 
 ## 边界与长度口径
 
-- **`unsafe` 与循环**：统一流式 JSONL 导出器 `maam/Export.lean` 在传入 `--unsafe-as-primitive`（`maam export-lean` 默认）时将 `unsafe` 声明标为带 admission 的原始边界，并由 `Corpus.load` 拒绝其余循环；不传该标志时保留 `unsafe` 声明，供全库分析脚本 `scripts/analyze_mathlib.py` 收缩 SCC。
-- **引用计数 vs. 源码 token**：`simp` 等策略会展开出更大的内核项，内部引用数不能冒充源码 token 数。本适配器使用引用计数口径，源码 token 仅由独立的固定快照管线生成。
+- **非 `safe` 过滤与无环保证**：`maam/Export.lean` 默认跳过全部非 `safe` 声明（`info.isUnsafe || info.isPartial`，完整覆盖编译器 `*._unsafe_rec` 递归桩），依托 Lean 内核序天然保证导出图为严格 DAG；同时显式标注用户级 `partial def` 的 `.opaqueInfo` 空壳（`partial_def: true`）与编译器内部辅助声明（`compiler_internal: true`）。显式 `--target` 指向非 `safe` 常量时直接报错；仅在复现历史未过滤全库 SCC 统计时使用 `--include-non-safe` 与 `--condense-cycles`。
+- **共享语法与严格 α-DAG 底座**：`maam/MAAMSyntax.lean` 经 `scripts/sync_lean_shared.py` 原样同步至 `maam/Export.lean` 与 `maam/KernelAudit.lean`，统一支持 `declValSimple`/`declValEqns`/`whereStructInst` 多形态切分（复杂形态标 `unsplit`）、区间并集去重的 `covered_declaration_tokens` / `unattributed_module_tokens` 以及 `mdata` 透明、binder 名归一化的 `alpha_kernel_dag_nodes`。
+- **引用计数 vs. 源码 token**：`T0`/`I0`/`I1` 严守 `references` 同量纲口径，`log2_U_per_source_token` 作为独立经验斜率单列报告。

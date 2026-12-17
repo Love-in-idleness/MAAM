@@ -21,6 +21,7 @@ def parser():
         p.add_argument("--alpha", type=float, default=0.85, help="dependency walk probability")
         p.add_argument("--beta", type=float, default=0.5, help="T0 weight in J0; I0 weight is 1-beta")
         p.add_argument("--format", choices=("json", "text"), default="json")
+        p.add_argument("--condense-cycles", action="store_true", help="explicitly condense SCC cycles instead of rejecting them")
         p.add_argument("--output", help="write the report to a new file")
         if name == "score":
             p.add_argument("--name", required=True, help="formal declaration name")
@@ -35,6 +36,16 @@ def parser():
     p.add_argument("--body-unwrapped", type=int)
     p = commands.add_parser("validate")
     p.add_argument("corpus")
+    p.add_argument("--condense-cycles", action="store_true", help="explicitly condense SCC cycles during validation")
+    p = commands.add_parser("mine-macros", help="experimental greedy macro-set mining, dominator clusters, and compression debt")
+    p.add_argument("--corpus", required=True)
+    p.add_argument("--root-target", action="append", default=None, help="explicit root target declaration (repeatable)")
+    p.add_argument("--cost-unit", choices=("auto", "source_tokens", "dag_nodes", "references"), default="auto")
+    p.add_argument("--implicit-macro", action="append", default=[], help="explicitly protect implicit automation macro (repeatable)")
+    p.add_argument("--source-root", help="optional source root to detect @[simp]/instance/@[ext]/@[grind] and local repetition")
+    p.add_argument("--top-k", type=int, default=30)
+    p.add_argument("--condense-cycles", action="store_true")
+    p.add_argument("--output", help="write the report to a new file")
     p = commands.add_parser("score-index", help="evaluate a Lean declaration in a measured SQLite index")
     p.add_argument("--index", required=True)
     p.add_argument("--name", required=True)
@@ -51,6 +62,7 @@ def parser():
     p.add_argument("--output", help="write the report to a new file")
     p = commands.add_parser("precompression", help="measure frozen complete proof portfolios and candidate costs")
     p.add_argument("--study", required=True)
+    p.add_argument("--legacy-byte-metrics", action="store_true", help="also emit legacy zlib-9/bzip2-9/UTF-8 byte metrics")
     p.add_argument("--output", help="write the report to a new file")
     p = commands.add_parser("migration-start", help="freeze a task-local proof-migration session")
     p.add_argument("--suite", required=True)
@@ -85,6 +97,8 @@ def parser():
     p.add_argument("--expand-prefix", action="append", default=[])
     p.add_argument("--source-root", help="optional source root directory to parse exact declaration source tokens")
     p.add_argument("--revision", help="optional revision label recorded in metadata")
+    p.add_argument("--include-non-safe", action="store_true", help="retain unsafe/partial declarations (e.g. for legacy SCC analysis)")
+    p.add_argument("--condense-cycles", action="store_true", help="condense SCC cycles when validating exported corpus")
     p.add_argument("--self-check", action="store_true", help="run exporter counting and parser self-checks first")
     p.add_argument("--runner", choices=("lake", "lean"), default="lake")
     p.add_argument("--timeout", type=int, default=600)
@@ -109,9 +123,18 @@ def parser():
     p.add_argument("--baseline", action="append", default=[], help="optional no-package baseline mapping PAPER_ID=DIR (repeatable)")
     p.add_argument("--include-non-reusing", action="store_true")
     p.add_argument("--verify-lean", action="store_true", help="run KernelAudit.lean DAG dependency and stratified axiom audit")
+    p.add_argument("--legacy-byte-metrics", action="store_true", help="also emit legacy zlib-9/bzip2-9 byte compression metrics")
     p.add_argument("--lean", help="explicit Lean executable path (defaults to each project's lean-toolchain)")
     p.add_argument("--no-compile-in-temp", action="store_true", help="expect prebuilt .olean files instead of compiling in a temp dir")
     p.add_argument("--timeout", type=int, default=180)
+    p.add_argument("--output", help="write the report to a new file")
+    p = commands.add_parser("palomar-inspect", help="inspect a Palomar/comparator repository and emit a MAAM cohort paper entry")
+    p.add_argument("--repo", required=True, help="Palomar repository root directory")
+    p.add_argument("--paper-id", help="override paper_id for the cohort entry")
+    p.add_argument("--package-prefix", action="append", default=[], help="shared package prefix to classify direct imports")
+    p.add_argument("--run-comparator", action="store_true", help="optionally run external leanprover/comparator binary")
+    p.add_argument("--comparator", default="comparator", help="path or executable name of external comparator")
+    p.add_argument("--timeout", type=int, default=300)
     p.add_argument("--output", help="write the report to a new file")
     return root
 
@@ -162,11 +185,36 @@ def main(argv=None):
             report = score_index(args.index, args.name)
         elif args.command == "precompression":
             from .precompression import compare_study
-            report = compare_study(args.study)
+            report = compare_study(args.study, include_legacy_bytes=args.legacy_byte_metrics)
         elif args.command == "validate":
-            corpus = Corpus.load(args.corpus)
+            corpus = Corpus.load(args.corpus, condense_cycles=args.condense_cycles)
             report = {"status": "valid", "nodes": len(corpus.nodes), "sha256": corpus.sha256,
+                      "scc_summary": corpus.scc_summary,
                       "formal_correctness": "not checked; graph/schema validation only"}
+        elif args.command == "mine-macros":
+            from .macro_mining import mine_macros
+            corpus = Corpus.load(args.corpus, condense_cycles=args.condense_cycles)
+            source_texts = None
+            if args.source_root:
+                from .common import inside
+                src_root = Path(args.source_root).resolve()
+                source_texts = {}
+                for mod in sorted({n.domain for n in corpus.nodes.values() if n.domain}):
+                    rel = Path(*mod.split(".")).with_suffix(".lean").as_posix()
+                    try:
+                        p = inside(src_root, rel, mod)
+                    except CorpusError:
+                        continue
+                    if p.is_file():
+                        source_texts[mod] = p.read_text(encoding="utf-8", errors="replace")
+            report = mine_macros(
+                corpus,
+                root_targets=args.root_target,
+                cost_unit=args.cost_unit,
+                implicit_macro_names=args.implicit_macro,
+                source_texts=source_texts,
+                top_k=args.top_k,
+            )
         elif args.command in {"efficiency", "reuse"}:
             system = ProofSystem.load(args.system)
             report = system.evaluate(args.name) if args.command == "efficiency" else system.reuse_gain(args.name, args.goal)
@@ -180,6 +228,8 @@ def main(argv=None):
                 expand_prefixes=args.expand_prefix,
                 source_root=args.source_root,
                 revision=args.revision,
+                include_non_safe=args.include_non_safe,
+                condense_cycles=args.condense_cycles,
                 self_check=args.self_check,
                 runner=args.runner,
                 timeout=args.timeout,
@@ -233,7 +283,27 @@ def main(argv=None):
                     lean=args.lean,
                     compile_in_temp=not args.no_compile_in_temp,
                     timeout=args.timeout,
+                    include_legacy_bytes=args.legacy_byte_metrics,
                 )
+        elif args.command == "palomar-inspect":
+            from .palomar_adapter import inspect_palomar_repo, palomar_repo_to_cohort_paper, run_comparator_check
+            inspection = inspect_palomar_repo(args.repo)
+            cohort_entry = palomar_repo_to_cohort_paper(
+                args.repo,
+                paper_id=args.paper_id,
+                package_prefixes=args.package_prefix or None,
+            )
+            comparator_res = (
+                run_comparator_check(args.repo, comparator_bin=args.comparator, timeout=args.timeout)
+                if args.run_comparator
+                else None
+            )
+            report = {
+                "status": "palomar_inspected",
+                "inspection": inspection,
+                "cohort_paper_entry": cohort_entry,
+                "comparator_check": comparator_res,
+            }
         elif args.command == "ablation":
             from .ablation import run_study
             from shutil import which
@@ -258,7 +328,7 @@ def main(argv=None):
             from .theory import run_experiment
             report = run_experiment(args.experiment, lean=args.lean)
         else:
-            calc = Calculator(Corpus.load(args.corpus), alpha=args.alpha, beta=args.beta)
+            calc = Calculator(Corpus.load(args.corpus, condense_cycles=args.condense_cycles), alpha=args.alpha, beta=args.beta)
             if args.command == "score":
                 report = calc.evaluate(args.name)
             elif args.command == "rank":

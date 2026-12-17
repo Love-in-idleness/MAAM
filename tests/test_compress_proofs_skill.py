@@ -293,11 +293,11 @@ class SharedExtractionAndHandoffTests(unittest.TestCase):
             # Pipeline 2 (MAAM read-only evaluator) consumes the exported study directly.
             report = compare_study(study_dir / "study.json")
             self.assertEqual(report["status"], "measured_source_portfolios")
-            raw = report["metrics"]["source_utf8_bytes"]["optional_adoption"]["selected"]
-            self.assertEqual(raw["historical"]["cost"], len(old_src))
-            self.assertEqual(raw["prepared"]["cost"], len(new_src))
+            self.assertEqual(report["primary_metric"], "module_lean_syntax_tokens")
+            tok = report["metrics"]["module_lean_syntax_tokens"]["optional_adoption"]["selected"]
+            self.assertGreater(tok["historical"]["cost"], tok["prepared"]["cost"])
             self.assertGreater(
-                report["metrics"]["source_utf8_bytes"]["optional_adoption"]["attribution"]["old_tool_preparation_saving"],
+                report["metrics"]["module_lean_syntax_tokens"]["optional_adoption"]["attribution"]["old_tool_preparation_saving"],
                 0,
             )
 

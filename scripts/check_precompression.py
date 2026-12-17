@@ -12,10 +12,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from maam.common import KERNEL_AUDITOR as CHECKER, digest, save_new
 from maam.corpus import CorpusError
-from maam.migration import save_new
 from maam.precompression import compare_study, load_study
-from maam.theory import CHECKER, digest
 
 STUDY = ROOT / "experiments/precompression_v1/study.json"
 

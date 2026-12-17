@@ -4,8 +4,10 @@ on:
     paths:
       - 'maam/common.py'
       - 'maam/compression.py'
+      - 'maam/structural_cost.py'
       - 'maam/precompression.py'
       - 'maam/attribution.py'
+      - 'maam/MAAMSyntax.lean'
       - 'maam/KernelAudit.lean'
       - 'scripts/check_precompression.py'
       - 'experiments/precompression_v1/**'

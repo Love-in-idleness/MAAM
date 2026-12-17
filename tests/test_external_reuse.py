@@ -6,8 +6,10 @@ import io
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from maam import CorpusError, cli
 from maam.cross_paper_reuse import discover_reuse_cohort, evaluate_cohort, load_cohort
@@ -254,13 +256,22 @@ class CrossPaperReuseTests(unittest.TestCase):
                              ["PaperLib.Algebra", "PaperLib.Base"])
 
             comp = report["compression"]
+            self.assertEqual(report["schema_version"], 2)
+            self.assertFalse(report["legacy_byte_metrics_included"])
             self.assertGreater(
-                comp["joint_whole_package_once"]["source_utf8_bytes"],
-                comp["joint_shared_once"]["source_utf8_bytes"],
+                comp["joint_whole_package_once"]["module_lean_syntax_tokens"],
+                comp["joint_shared_once"]["module_lean_syntax_tokens"],
             )
-            self.assertGreater(comp["shared_distribution_savings"]["zlib_9_bytes"], 0)
+            self.assertGreater(comp["shared_distribution_savings"]["module_lean_syntax_tokens"], 0)
+            self.assertGreater(comp["observational_reuse_ledger"]["observational_shared_coverage_multiplier"], 0)
+            self.assertFalse(comp["observational_reuse_ledger"]["causal_effect_established"])
             self.assertEqual(len(comp["cumulative_prefix_curve"]), 2)
             self.assertIsNone(comp["controlled_comparison"])
+
+            # Opt-in --legacy-byte-metrics restores zlib-9/bzip2-9 comparisons.
+            legacy_report = evaluate_cohort(manifest_path, verify_lean=False, include_legacy_bytes=True)
+            self.assertTrue(legacy_report["legacy_byte_metrics_included"])
+            self.assertGreater(legacy_report["compression"]["shared_distribution_savings"]["zlib_9_bytes"], 0)
 
             # Mutating any frozen source must fail closed on load_cohort.
             (pkg / "PaperLib/Base.lean").write_text("-- tampered\n", encoding="utf-8")
@@ -351,6 +362,9 @@ end Papers.WithSorry
             report = evaluate_cohort(manifest, verify_lean=True, lean=LEAN_BIN, compile_in_temp=True)
             self.assertEqual(report["status"], "lean_verified_cross_paper_reuse")
             self.assertTrue(report["scope"]["lean_kernel_verified"])
+            self.assertGreater(report["compression"]["joint_shared_once"]["alpha_kernel_dag_nodes"], 0)
+            self.assertIsNotNone(report["compile_timing"])
+            self.assertGreater(report["compile_timing"]["total_compile_seconds"], 0)
 
             by_id = {row["paper_id"]: row["kernel_audit"] for row in report["papers"]}
             # Paper 1: clean core-only proof; kernel detects transitive PaperLib.Base & PaperLib.Algebra.
@@ -424,6 +438,47 @@ end Papers.WithSorry
             self.assertIn("PaperLib.Demo", mods)
             self.assertNotIn("source_bytes", mods["PaperLib.Demo"])
             self.assertEqual(mods["PaperLib.Demo"]["static_axioms"]["megatheorem_declarations"], ["real_pillar"])
+
+    def test_compile_in_temp_false_resolves_relative_source_paths(self):
+        from maam.external_audit import audit_paper_lean
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg, period, _ = _build_paperlib_fixture(Path(tmp))
+            manifest = discover_reuse_cohort(pkg, [period], study_id="rel-path-test")
+            loaded = load_cohort(manifest)
+            paper = manifest["papers"][0]
+            captured_cfg = {}
+
+            def fake_run(cmd, **kwargs):
+                if "--version" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, "Lean (version 4.24.0, commit abc)", "")
+                in_path, out_path = Path(cmd[-2]), Path(cmd[-1])
+                captured_cfg.update(json.loads(in_path.read_text(encoding="utf-8")))
+                out_path.write_text(json.dumps({
+                    "axioms": {
+                        "core_axioms": [],
+                        "declared_assumption_axioms": [],
+                        "untracked_or_sorry_axioms": [],
+                        "unsafe_dependencies": [],
+                        "clean_kernel_axioms": True,
+                        "unconditional_core_only": True,
+                    },
+                    "transitive_package_modules": [],
+                    "module_alpha_dag_nodes": {},
+                    "sources": [],
+                }), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with patch("maam.external_audit.resolve_lean_binary", return_value="/fake/lean"), \
+                 patch("maam.external_audit.subprocess.run", side_effect=fake_run):
+                audit_paper_lean(loaded, paper, compile_in_temp=False)
+
+            src_mods = {row["moduleName"]: Path(row["path"]) for row in captured_cfg["sources"]}
+            self.assertIn("PaperLib.Algebra", src_mods)
+            self.assertIn("PaperLib.Base", src_mods)
+            self.assertIn("Papers.Arxiv2601.Main", src_mods)
+            for p in src_mods.values():
+                self.assertTrue(p.is_absolute() and p.is_file())
+            self.assertEqual(captured_cfg["auditedModules"], ["Papers.Arxiv2601.Main"])
 
 
 if __name__ == "__main__":
