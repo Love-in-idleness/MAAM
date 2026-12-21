@@ -16,17 +16,17 @@ import shutil
 import subprocess
 import time
 
-from .common import CORE_AXIOMS, digest, inside, read_object
-from .corpus import CorpusError
-from .external_discovery import package_transitive_closure
-from .lake_project import (
+from ...common import digest, inside, read_object
+from ...corpus import CorpusError
+from .discovery import package_transitive_closure
+from .project import (
     git_head_commit,
     read_formalization_metadata,
     read_lake_config,
     read_toolchain,
     scan_lean_modules,
 )
-from .structural_cost import count_lean_module_tokens
+from .tokenizer import FOUNDATION_AXIOMS, SYNTAX_MEASUREMENT_BASIS, tokenize_lean_module
 
 PALOMAR_ADAPTER_SCHEMA_VERSION = 1
 
@@ -68,7 +68,7 @@ def _parse_comparator_config(root: Path) -> tuple[dict, str, Path] | tuple[None,
         "challenge_module": challenge_mod.strip(),
         "solution_module": solution_mod.strip(),
         "theorem_names": list(theorems) if theorems is not None else [],
-        "permitted_axioms": list(axioms) if axioms is not None else list(CORE_AXIOMS),
+        "permitted_axioms": list(axioms) if axioms is not None else list(FOUNDATION_AXIOMS),
         "enable_nanoda": bool(data.get("enable_nanoda", data.get("use_nanoda", False))),
         "raw": data,
     }
@@ -108,17 +108,17 @@ def inspect_palomar_repo(repo_root: str | Path) -> dict:
     total_code_tokens = 0
     for mod_name, info in sorted(all_mods.items()):
         text = info["source_bytes"].decode("utf-8")
-        tok = count_lean_module_tokens(text)
-        total_code_tokens += tok["module_lean_syntax_tokens"]
+        tok = tokenize_lean_module(text)
+        total_code_tokens += tok.module_syntax_tokens
         role = (
             "challenge" if mod_name == challenge_mod
             else "solution" if mod_name == solution_mod
             else "auxiliary"
         )
         if role == "challenge":
-            challenge_tokens = tok["module_lean_syntax_tokens"]
+            challenge_tokens = tok.module_syntax_tokens
         elif role == "solution":
-            solution_tokens = tok["module_lean_syntax_tokens"]
+            solution_tokens = tok.module_syntax_tokens
         module_rows.append({
             "module": mod_name,
             "role": role,
@@ -126,14 +126,16 @@ def inspect_palomar_repo(repo_root: str | Path) -> dict:
             "relative_path": info["relative_path"],
             "sha256": info["sha256"],
             "utf8_bytes": info["utf8_bytes"],
-            "module_lean_syntax_tokens": tok["module_lean_syntax_tokens"],
-            "header_tokens": tok["header_tokens"],
+            "module_syntax_tokens": tok.module_syntax_tokens,
+            "header_tokens": tok.header_tokens,
             "imports": info["imports"],
             "static_axioms": info["static_axioms"],
         })
 
     return {
         "schema_version": PALOMAR_ADAPTER_SCHEMA_VERSION,
+        "backend": "lean4",
+        "measurement_basis": SYNTAX_MEASUREMENT_BASIS,
         "format": "palomar_submission",
         "root": str(root),
         "git_commit": git_head_commit(root),
@@ -147,7 +149,7 @@ def inspect_palomar_repo(repo_root: str | Path) -> dict:
         "solution_module": solution_mod if solution_file else None,
         "structural_summary": {
             "module_count": len(module_rows),
-            "total_module_lean_syntax_tokens": total_code_tokens,
+            "total_module_syntax_tokens": total_code_tokens,
             "challenge_syntax_tokens": challenge_tokens,
             "solution_syntax_tokens": solution_tokens,
             "solution_and_auxiliary_syntax_tokens": (
@@ -251,7 +253,7 @@ def palomar_repo_to_cohort_paper(
             "challenge_module": info["challenge_module"],
             "solution_module": info["solution_module"],
             "theorem_names": (info["comparator_config"] or {}).get("theorem_names", []),
-            "permitted_axioms": (info["comparator_config"] or {}).get("permitted_axioms", list(CORE_AXIOMS)),
+            "permitted_axioms": (info["comparator_config"] or {}).get("permitted_axioms", list(FOUNDATION_AXIOMS)),
             "enable_nanoda": bool((info["comparator_config"] or {}).get("enable_nanoda", False)),
             "structural_summary": info["structural_summary"],
         },

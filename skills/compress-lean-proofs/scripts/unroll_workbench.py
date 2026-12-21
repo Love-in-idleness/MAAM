@@ -1027,7 +1027,7 @@ def materialize_cleanroom_challenge(
         s_ln, e_ln = mr.get("start_line"), mr.get("end_line")
         if isinstance(s_ln, int) and isinstance(e_ln, int) and 1 <= s_ln <= e_ln <= len(src_lines):
             old_cluster_chunks.append("\n".join(src_lines[s_ln - 1 : e_ln]))
-    old_cluster_syntax_tokens = count_lean_module_tokens("\n".join(old_cluster_chunks))["module_lean_syntax_tokens"]
+    old_cluster_syntax_tokens = count_lean_module_tokens("\n".join(old_cluster_chunks))["module_syntax_tokens"]
 
     # Write spoiler-free CLEANROOM_TASK.md (NEVER mentions old helper names or old proof strategy!).
     exit_names_pretty = ", ".join(f"`{d.get('display_name', d['name'])}`" for d in exits_ordered)

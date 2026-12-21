@@ -80,7 +80,7 @@ def main():
     monoids = json.loads(monoid_report.read_text()) if monoid_report.exists() else None
     baseline = json.loads(baseline_report.read_text()) if baseline_report.exists() else None
     if args.index:
-        from maam.index import score_index
+        from maam.legacy.index import score_index
         if full is None:
             parser.error("the measured reports/mathlib/summary.json is required with --index")
         assessments = []

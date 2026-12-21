@@ -42,7 +42,7 @@ and root targets and separates axioms into three ledgers:
 ## 3. Accounting Honesty, Structural Metrics & Refactor Ledger
 
 - **Structural primary ledgers (aligned with MAAM v2.1):**
-  - `module_lean_syntax_tokens`: per-module Lean 4 syntax tokens with comments,
+  - `module_syntax_tokens`: per-module Lean 4 syntax tokens with comments,
     docstrings, whitespace, and header `import` statements stripped, while
     including `variable`, `notation`, `macro`, `open`, and `section` commands
     (strictly invariant under alpha-renaming and comment edits).
@@ -52,7 +52,7 @@ and root targets and separates axioms into three ledgers:
     `@[aesop]`, `@[norm_cast]`, `@[push_cast]`) are protected from mechanical
     inlining and cluster deletion.
 - **Whole-file / whole-helper charging:** Every audited module and any newly
-  introduced shared module is charged in `module_lean_syntax_tokens`,
+  introduced shared module is charged in `module_syntax_tokens`,
   `alpha_kernel_dag_nodes`, `source_tokens`, UTF-8 bytes, `zlib-9`, and `bzip2-9`.
 - **Kernel-backed refactor ledger:** `verify` emits `refactor-ledger.json`
   comparing baseline and refactored kernel audits (`deleted_dead_declarations`,

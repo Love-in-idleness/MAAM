@@ -8,7 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from maam.attribution import source_attribution
-from maam.migration import save_new
+from maam.legacy.migration import save_new
 from maam.proofs import ProofSystem
 
 

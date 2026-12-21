@@ -8,9 +8,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from maam import CorpusError
-from maam.migration import (start_session, task_request, submit_attempt, session_report,
+from maam.legacy.migration import (start_session, task_request, submit_attempt, session_report,
                            compare_sessions, save_new, load_suite, canonical)
-from maam.theory import digest
+from maam.legacy.theory import digest
 
 SUITE = ROOT/"experiments/hom_kernel_migration/suite.json"
 

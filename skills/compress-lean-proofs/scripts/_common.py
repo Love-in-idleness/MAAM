@@ -761,7 +761,9 @@ def count_lean_module_tokens(text: str) -> dict:
     all_tokens = tokenize_lean_source(text)
     header, code = split_header_and_code_tokens(all_tokens)
     return {
-        "module_lean_syntax_tokens": len(code),
+        "backend": "lean4",
+        "measurement_basis": "lean4-syntax-v1",
+        "module_syntax_tokens": len(code),
         "header_tokens": len(header),
         "total_source_tokens": len(all_tokens),
     }
@@ -782,11 +784,13 @@ def measure_payload(sources: dict[str, bytes]) -> dict:
     for name in sorted(decoded):
         c = count_lean_module_tokens(decoded[name])
         by_mod_tok[name] = c
-        mod_code_tok += c["module_lean_syntax_tokens"]
+        mod_code_tok += c["module_syntax_tokens"]
         mod_hdr_tok += c["header_tokens"]
     return {
+        "backend": "lean4",
+        "measurement_basis": "lean4-syntax-v1",
         "modules": sorted(sources),
-        "module_lean_syntax_tokens": mod_code_tok,
+        "module_syntax_tokens": mod_code_tok,
         "header_tokens": mod_hdr_tok,
         "by_module_syntax_tokens": by_mod_tok,
         "source_utf8_bytes": sum(len(v) for v in sources.values()),

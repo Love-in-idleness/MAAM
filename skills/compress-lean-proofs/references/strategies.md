@@ -74,9 +74,9 @@ Check `lean.version` in `analyze-receipt.json` before choosing tactics:
 - **`readable`:** Prioritize human clarity—meaningful lemma names, concise
   structured proofs, pinned `simp only`, zero opaque `by grind` golf. **Do not
   delete existing public docstrings (`/-- ... -/`)**; judge compression by
-  `module_lean_syntax_tokens`, `alpha_kernel_dag_nodes` (`expr_nodes`), and
+  `module_syntax_tokens`, `alpha_kernel_dag_nodes` (`expr_nodes`), and
   secondary `code_only_zlib_9_bytes`.
-- **`compact`:** Minimize `module_lean_syntax_tokens`, strict
+- **`compact`:** Minimize `module_syntax_tokens`, strict
   `alpha_kernel_dag_nodes`, comment-stripped bytes, and `zlib-9`/`bzip2-9`
   bytes while respecting repository style linters (`<= 100` chars/line).
 - **`fast`:** Minimize `compile_seconds` and import closure.
@@ -86,7 +86,7 @@ Check `lean.version` in `analyze-receipt.json` before choosing tactics:
 - **Stop-Loss Budget:** After landing dead-branch pruning, interface weakening,
   bottleneck bypass, redundant import cleanup, and genuine shared helper
   re-encapsulation, stop once a polish pass yields `< 2%` savings in both
-  `module_lean_syntax_tokens` (`source_tokens`) and `alpha_kernel_dag_nodes`
+  `module_syntax_tokens` (`source_tokens`) and `alpha_kernel_dag_nodes`
   (`expr_nodes`) (or after at most 2 polish passes).
 - **Always record `refactor-ledger.json` via `verify`:** Distinguish what was
   saved by deleting dead code, unrolling/inlining intermediates, weakening

@@ -8,9 +8,9 @@ import unittest
 from unittest.mock import patch
 
 from maam import CorpusError
-from maam.baseline import inventory_baseline
-from maam.migration import start_session, submit_attempt, task_request
-from maam.theory import digest
+from maam.legacy.baseline import inventory_baseline
+from maam.legacy.migration import start_session, submit_attempt, task_request
+from maam.legacy.theory import digest
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITE = ROOT / "experiments/hom_kernel_migration/suite.json"
@@ -22,7 +22,7 @@ class BaselineTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.tokens = 100
-        self.verifier = patch("maam.migration.verify_attempt", side_effect=self.verify).start()
+        self.verifier = patch("maam.legacy.migration.verify_attempt", side_effect=self.verify).start()
         self.addCleanup(patch.stopall)
 
     def verify(self, frozen, request, source, artifact, **kwargs):
@@ -114,7 +114,7 @@ class BaselineTests(unittest.TestCase):
     def test_missing_failure_and_interruption_stay_visible(self):
         one = self.session()
         self.submit(one, proof="by _reject_")
-        with patch("maam.migration.verify_attempt", side_effect=KeyboardInterrupt):
+        with patch("maam.legacy.migration.verify_attempt", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 self.submit(one)
         result = inventory_baseline([one], ["d01", "d02"])
@@ -144,7 +144,7 @@ class BaselineTests(unittest.TestCase):
         for name, interrupt in (("complete", False), ("interrupted", True)):
             one = self.session(name)
             if interrupt:
-                with patch("maam.migration.verify_attempt", side_effect=KeyboardInterrupt):
+                with patch("maam.legacy.migration.verify_attempt", side_effect=KeyboardInterrupt):
                     with self.assertRaises(KeyboardInterrupt):
                         self.submit(one)
             else:

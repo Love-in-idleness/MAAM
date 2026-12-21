@@ -3,7 +3,7 @@ import copy
 import unittest
 
 from maam import CorpusError
-from maam.reuse import retained_portfolio
+from maam.legacy.reuse import retained_portfolio
 
 
 def witness(tokens, attempt=1):

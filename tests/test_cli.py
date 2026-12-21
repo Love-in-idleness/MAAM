@@ -53,10 +53,10 @@ class CLITests(unittest.TestCase):
             self.assertEqual(path.read_text(), "keep me")
 
     def test_missing_lean_fails_cleanly(self):
-        from maam.lean import export
+        from maam.backends.lean.exporter import export
         from maam import CorpusError
         from unittest.mock import patch
-        with tempfile.TemporaryDirectory() as temp, patch("maam.lean.shutil.which", return_value=None):
+        with tempfile.TemporaryDirectory() as temp, patch("maam.backends.lean.exporter.shutil.which", return_value=None):
             with self.assertRaisesRegex(CorpusError, "not installed"):
                 export(temp, "Demo", str(Path(temp)/"out.json"), targets=[], expand_prefixes=[])
 
@@ -74,8 +74,8 @@ class CLITests(unittest.TestCase):
                 return {"status": "exported", "output": output, "nodes": 4}
 
             stdout = StringIO()
-            with patch("maam.lean.export", side_effect=successful_export), redirect_stdout(stdout):
-                code = main(["export-lean", "--project", temp, "--module", "Demo", "--output", str(path)])
+            with patch("maam.backends.lean.backend.export_lean_corpus", side_effect=successful_export), redirect_stdout(stdout):
+                code = main(["export-corpus", "--backend", "lean4", "--project", temp, "--module", "Demo", "--output", str(path)])
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(stdout.getvalue())["status"], "exported")
             self.assertEqual(json.loads(path.read_text()), {"corpus": "preserve exported data"})

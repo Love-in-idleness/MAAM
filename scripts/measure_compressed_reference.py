@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 from maam import CorpusError, common as maam_common
 from maam.common import canonical, digest, read_object, save_new
 from maam.compression import measure_sources
-from maam.theory import compare_audits, load_experiment
+from maam.legacy.theory import compare_audits, load_experiment
 from scripts.check_theory_package import check_reference
 
 # Pin trusted archive bytes; a self-consistent replacement audit is not evidence.

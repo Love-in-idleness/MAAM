@@ -12,8 +12,9 @@ import unittest
 from unittest.mock import patch
 
 from maam import CorpusError, cli
-from maam.cross_paper_reuse import discover_reuse_cohort, evaluate_cohort, load_cohort
-from maam.lake_project import (
+from maam.accounting import evaluate_cohort
+from maam.backends.lean.discovery import discover_reuse_cohort, load_cohort
+from maam.backends.lean.project import (
     discover_lake_projects,
     extract_imports,
     parse_toolchain_spec,
@@ -238,7 +239,7 @@ class CrossPaperReuseTests(unittest.TestCase):
 
             manifest_path = Path(tmp) / "cohort.json"
             manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-            report = evaluate_cohort(manifest_path, verify_lean=False)
+            report = evaluate_cohort(manifest_path, verify_kernel=False)
 
             self.assertEqual(report["status"], "static_measured_cross_paper_reuse")
             self.assertEqual(report["comparison_kind"], "observational_reuse_ledger")
@@ -256,20 +257,20 @@ class CrossPaperReuseTests(unittest.TestCase):
                              ["PaperLib.Algebra", "PaperLib.Base"])
 
             comp = report["compression"]
-            self.assertEqual(report["schema_version"], 2)
+            self.assertEqual(report["schema_version"], 3)
             self.assertFalse(report["legacy_byte_metrics_included"])
             self.assertGreater(
-                comp["joint_whole_package_once"]["module_lean_syntax_tokens"],
-                comp["joint_shared_once"]["module_lean_syntax_tokens"],
+                comp["joint_whole_package_once"]["module_syntax_tokens"],
+                comp["joint_shared_once"]["module_syntax_tokens"],
             )
-            self.assertGreater(comp["shared_distribution_savings"]["module_lean_syntax_tokens"], 0)
+            self.assertGreater(comp["shared_distribution_savings"]["module_syntax_tokens"], 0)
             self.assertGreater(comp["observational_reuse_ledger"]["observational_shared_coverage_multiplier"], 0)
             self.assertFalse(comp["observational_reuse_ledger"]["causal_effect_established"])
             self.assertEqual(len(comp["cumulative_prefix_curve"]), 2)
             self.assertIsNone(comp["controlled_comparison"])
 
             # Opt-in --legacy-byte-metrics restores zlib-9/bzip2-9 comparisons.
-            legacy_report = evaluate_cohort(manifest_path, verify_lean=False, include_legacy_bytes=True)
+            legacy_report = evaluate_cohort(manifest_path, verify_kernel=False, include_legacy_bytes=True)
             self.assertTrue(legacy_report["legacy_byte_metrics_included"])
             self.assertGreater(legacy_report["compression"]["shared_distribution_savings"]["zlib_9_bytes"], 0)
 
@@ -284,7 +285,7 @@ class CrossPaperReuseTests(unittest.TestCase):
             manifest = discover_reuse_cohort(
                 pkg, [period], study_id="paperlib-controlled", baseline_roots=baselines
             )
-            report = evaluate_cohort(manifest, verify_lean=False)
+            report = evaluate_cohort(manifest, verify_kernel=False)
             self.assertEqual(report["comparison_kind"], "controlled_baseline_vs_shared_package")
             self.assertTrue(report["scope"]["baseline_without_package_available"])
             ctrl = report["compression"]["controlled_comparison"]
@@ -305,7 +306,7 @@ class CrossPaperReuseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pkg, period, _ = _build_paperlib_fixture(Path(tmp))
             manifest = discover_reuse_cohort(pkg, [period], only_reusing_papers=False)
-            report = evaluate_cohort(manifest, verify_lean=False)
+            report = evaluate_cohort(manifest, verify_kernel=False)
             self.assertFalse(report["toolchains"]["uniform_toolchain"])
             self.assertEqual(
                 report["toolchains"]["observed"],
@@ -359,9 +360,9 @@ end Papers.WithSorry
                 study_id="paperlib-kernel-e2e",
                 declared_assumption_prefixes=["PaperLib.Mega"],
             )
-            report = evaluate_cohort(manifest, verify_lean=True, lean=LEAN_BIN, compile_in_temp=True)
-            self.assertEqual(report["status"], "lean_verified_cross_paper_reuse")
-            self.assertTrue(report["scope"]["lean_kernel_verified"])
+            report = evaluate_cohort(manifest, verify_kernel=True, lean=LEAN_BIN, compile_in_temp=True)
+            self.assertEqual(report["status"], "kernel_verified_cross_paper_reuse")
+            self.assertTrue(report["scope"]["kernel_verified"])
             self.assertGreater(report["compression"]["joint_shared_once"]["alpha_kernel_dag_nodes"], 0)
             self.assertIsNotNone(report["compile_timing"])
             self.assertGreater(report["compile_timing"]["total_compile_seconds"], 0)
@@ -389,7 +390,7 @@ end Papers.WithSorry
 
             # Cohort-level axiom ledger reflects all three strata accurately.
             ledger = report["axiom_ledger"]
-            self.assertEqual(ledger["verification_mode"], "lean_kernel_audited")
+            self.assertEqual(ledger["verification_mode"], "kernel_audited")
             self.assertFalse(ledger["clean_kernel_axioms"])
             self.assertEqual(ledger["papers_with_declared_assumptions"], ["journals/sample-algebra"])
             self.assertEqual(ledger["papers_with_untracked_or_sorry"], ["arxiv/2601.00003"])
@@ -399,7 +400,7 @@ end Papers.WithSorry
             self.assertEqual(list(period.rglob("*.olean")), [])
 
     def test_megatheorem_command_public_axiom_and_fast_comment_stripping(self):
-        from maam.lake_project import extract_imports, scan_lean_modules, scan_source_axioms, strip_lean_comments_and_strings
+        from maam.backends.lean.project import extract_imports, scan_lean_modules, scan_source_axioms, strip_lean_comments_and_strings
 
         src = (
             "/- Header /- nested block comment\n"
@@ -440,7 +441,7 @@ end Papers.WithSorry
             self.assertEqual(mods["PaperLib.Demo"]["static_axioms"]["megatheorem_declarations"], ["real_pillar"])
 
     def test_compile_in_temp_false_resolves_relative_source_paths(self):
-        from maam.external_audit import audit_paper_lean
+        from maam.backends.lean.audit import audit_paper_lean
         with tempfile.TemporaryDirectory() as tmp:
             pkg, period, _ = _build_paperlib_fixture(Path(tmp))
             manifest = discover_reuse_cohort(pkg, [period], study_id="rel-path-test")
@@ -468,8 +469,8 @@ end Papers.WithSorry
                 }), encoding="utf-8")
                 return subprocess.CompletedProcess(cmd, 0, "", "")
 
-            with patch("maam.external_audit.resolve_lean_binary", return_value="/fake/lean"), \
-                 patch("maam.external_audit.subprocess.run", side_effect=fake_run):
+            with patch("maam.backends.lean.audit.resolve_lean_binary", return_value="/fake/lean"), \
+                 patch("maam.backends.lean.audit.subprocess.run", side_effect=fake_run):
                 audit_paper_lean(loaded, paper, compile_in_temp=False)
 
             src_mods = {row["moduleName"]: Path(row["path"]) for row in captured_cfg["sources"]}

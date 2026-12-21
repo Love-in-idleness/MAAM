@@ -7,8 +7,8 @@ on:
       - 'maam/migration.py'
       - 'maam/theory.py'
       - 'maam/legacy/**'
-      - 'maam/MAAMSyntax.lean'
-      - 'maam/KernelAudit.lean'
+      - 'maam/backends/lean/MAAMSyntax.lean'
+      - 'maam/backends/lean/KernelAudit.lean'
       - 'experiments/hom_kernel_ablation/**'
       - 'scripts/check_ablation.py'
       - 'tests/test_ablation.py'
@@ -20,8 +20,8 @@ on:
       - 'maam/migration.py'
       - 'maam/theory.py'
       - 'maam/legacy/**'
-      - 'maam/MAAMSyntax.lean'
-      - 'maam/KernelAudit.lean'
+      - 'maam/backends/lean/MAAMSyntax.lean'
+      - 'maam/backends/lean/KernelAudit.lean'
       - 'experiments/hom_kernel_ablation/**'
       - 'scripts/check_ablation.py'
       - 'tests/test_ablation.py'
@@ -52,7 +52,7 @@ jobs:
       - name: Check KernelAudit API before replaying proofs
         run: |
           mkdir -p data
-          lean -o data/kernel-audit-check.olean maam/KernelAudit.lean
+          lean -o data/kernel-audit-check.olean maam/backends/lean/KernelAudit.lean
       - name: Verify 140 proof candidates and complete expression inventories
         run: python scripts/check_ablation.py --output data/ablation --workers 2
       - uses: actions/upload-artifact@v4

@@ -11,8 +11,8 @@ from maam import CorpusError
 from maam.attribution import portfolio_attribution
 from maam.cli import main
 from maam.precompression import compare_study, measure_sources, read_precompression_report
-from maam.structural_cost import count_lean_module_tokens
-from maam.theory import digest
+from maam.structural_cost import count_module_tokens
+from maam.common import digest
 from scripts.measure_compressed_reference import measure_sources as archived_measure
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,10 +79,10 @@ class PrecompressionTests(unittest.TestCase):
 
     def test_incumbents_sharing_and_optional_versus_mandatory(self):
         report = compare_study(self.study)
-        self.assertEqual(report["schema_version"], 2)
-        self.assertEqual(report["primary_metric"], "module_lean_syntax_tokens")
+        self.assertEqual(report["schema_version"], 3)
+        self.assertEqual(report["primary_metric"], "module_syntax_tokens")
         self.assertFalse(report["legacy_byte_metrics_included"])
-        self.assertEqual(list(report["metrics"]), ["module_lean_syntax_tokens"])
+        self.assertEqual(list(report["metrics"]), ["module_syntax_tokens"])
         treatment = next(r for r in report["routes"] if r["stage"] == "treatment")
         self.assertEqual(treatment["costs"]["complete"]["charged_modules"], ["Candidate", "Treatment"])
         for comparisons in report["metrics"].values():
@@ -90,7 +90,7 @@ class PrecompressionTests(unittest.TestCase):
             self.assertLessEqual(selected["prepared"]["cost"], selected["historical"]["cost"])
             self.assertLessEqual(selected["treatment"]["cost"], selected["prepared"]["cost"])
             self.assertTrue(comparisons["optional_adoption"]["attribution"]["identity_verified"])
-        tok = report["metrics"]["module_lean_syntax_tokens"]
+        tok = report["metrics"]["module_syntax_tokens"]
         self.assertEqual(tok["optional_adoption"]["selected"]["treatment"]["route_id"], "prepared")
         self.assertGreater(tok["mandatory_adoption"]["selected"]["cost"],
                            tok["optional_adoption"]["selected"]["treatment"]["cost"])
@@ -116,7 +116,7 @@ class PrecompressionTests(unittest.TestCase):
                              ("Candidate", 6), ("Treatment", 8)):
             self.replace_source(module, tok_src(size))
         self.write()
-        report = compare_study(self.study)["metrics"]["module_lean_syntax_tokens"]
+        report = compare_study(self.study)["metrics"]["module_syntax_tokens"]
         self.assertEqual(report["optional_adoption"]["selected"]["treatment"]["cost"], 14)
         self.assertEqual(report["optional_adoption"]["selected"]["treatment"]["route_id"], "treatment")
         self.assertEqual(report["installed_reuse"]["selected"]["cost"], 8)
@@ -126,17 +126,17 @@ class PrecompressionTests(unittest.TestCase):
         renamed = b"import Base\ntheorem f (veryLongIdentifierNameForAlphaCheck : Nat) : veryLongIdentifierNameForAlphaCheck = veryLongIdentifierNameForAlphaCheck := rfl\n"
         commented = b"/-! doc -/\nimport Base\n-- line\n/-- nested /- inner -/ -/\ntheorem   f\n  (x : Nat) : x = x := rfl\n"
         with_var = b"import Base\nvariable (x : Nat)\ntheorem f : x = x := rfl\n"
-        c_base = count_lean_module_tokens(base.decode())["module_lean_syntax_tokens"]
-        self.assertEqual(count_lean_module_tokens(renamed.decode())["module_lean_syntax_tokens"], c_base)
-        self.assertEqual(count_lean_module_tokens(commented.decode())["module_lean_syntax_tokens"], c_base)
-        self.assertGreaterEqual(count_lean_module_tokens(with_var.decode())["module_lean_syntax_tokens"], c_base)
+        c_base = count_module_tokens(base.decode())["module_syntax_tokens"]
+        self.assertEqual(count_module_tokens(renamed.decode())["module_syntax_tokens"], c_base)
+        self.assertEqual(count_module_tokens(commented.decode())["module_syntax_tokens"], c_base)
+        self.assertGreaterEqual(count_module_tokens(with_var.decode())["module_syntax_tokens"], c_base)
 
         # Interpolated string with nested quotes must not desynchronize lexing and must stay alpha-invariant.
         interp_a = 'import Init\ndef msg (x : Nat) : String := s!"val={repr (x, \\"hi\\")}"\ntheorem ok : True := trivial\n'
         interp_b = 'import Init\ndef msg (veryLongBinderName : Nat) : String := s!"val={repr (veryLongBinderName, \\"hi\\")}"\ntheorem ok : True := trivial\n'
         self.assertEqual(
-            count_lean_module_tokens(interp_a)["module_lean_syntax_tokens"],
-            count_lean_module_tokens(interp_b)["module_lean_syntax_tokens"],
+            count_module_tokens(interp_a)["module_syntax_tokens"],
+            count_module_tokens(interp_b)["module_syntax_tokens"],
         )
 
     def test_read_v1_archived_report_backwards_compatible(self):

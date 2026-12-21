@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from maam import CorpusError
-from maam.theory import compare_audits, load_experiment, run_experiment
+from maam.legacy.theory import compare_audits, load_experiment, run_experiment
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPERIMENT = ROOT / "experiments" / "hom_kernel" / "experiment.json"
@@ -89,8 +89,8 @@ class TheoryExperimentTests(unittest.TestCase):
 
     def test_verification_timeout_is_inconclusive_not_rejection(self):
         version = subprocess.CompletedProcess([], 0, "Lean (version 4.24.0, test)", "")
-        with patch("maam.theory.shutil.which", return_value="/tool/lean"), \
-             patch("maam.theory.subprocess.run", side_effect=[
+        with patch("maam.legacy.theory.shutil.which", return_value="/tool/lean"), \
+             patch("maam.legacy.theory.subprocess.run", side_effect=[
                  version, subprocess.TimeoutExpired("lean", 1)]):
             result = run_experiment(EXPERIMENT)
         self.assertEqual(result["status"], "inconclusive")
@@ -100,8 +100,8 @@ class TheoryExperimentTests(unittest.TestCase):
     def test_compilation_failure_cannot_produce_a_comparison(self):
         version = subprocess.CompletedProcess([], 0, "Lean (version 4.24.0, test)", "")
         failure = subprocess.CompletedProcess([], 1, "unknown identifier", "")
-        with patch("maam.theory.shutil.which", return_value="/tool/lean"), \
-             patch("maam.theory.subprocess.run", side_effect=[version, failure]):
+        with patch("maam.legacy.theory.shutil.which", return_value="/tool/lean"), \
+             patch("maam.legacy.theory.subprocess.run", side_effect=[version, failure]):
             result = run_experiment(EXPERIMENT)
         self.assertEqual(result["status"], "rejected")
         self.assertEqual(result["failure"]["kind"], "verification_failed")

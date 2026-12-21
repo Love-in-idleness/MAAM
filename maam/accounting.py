@@ -1,10 +1,10 @@
 """Whole-package structural cost ledgers, amortization curves, and cross-paper cohort evaluation.
 
-v2 switches primary cost accounting from text-byte compressors (`zlib-9`/`bzip2-9`) to:
-- `module_lean_syntax_tokens`: module-level Lean 4 syntax tokens (comments, docstrings,
-  whitespace, and header imports stripped; `variable`/`notation`/`macro` included).
-- `alpha_kernel_dag_nodes`: strict alpha-equivalent, mdata-stripped Lean kernel expression
-  DAG node counts when `--verify-lean` is enabled.
+Primary ledgers:
+- `module_syntax_tokens`: backend-tokenized module syntax tokens tagged with
+  `measurement_basis` (e.g. `lean4-syntax-v1`, `antt-syntax-v1`).
+- `alpha_kernel_dag_nodes`: strict alpha-normalized kernel DAG node counts when
+  `--verify-kernel` is enabled, tagged with `dag_measurement_basis`.
 - `compile_timing_summary`: local wall-clock compile/audit seconds observation (excluded
   from cross-machine data fingerprints).
 
@@ -16,16 +16,18 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import __version__
-from .external_audit import aggregate_axiom_ledger, audit_paper_lean, static_axiom_summary
-from .external_discovery import (
+from .backend import CohortReuseBackend, assert_compatible_measurements
+from .backends.registry import get_backend
+from .cohort import (
     COHORT_PHASE,
     COHORT_SCHEMA_VERSION,
     load_cohort,
     package_transitive_closure,
 )
+from .corpus import CorpusError
 from .structural_cost import measure_structural_sources
 
-REPORT_SCHEMA_VERSION = 2
+REPORT_SCHEMA_VERSION = 3
 
 
 def _pack_label_pkg(mod: str) -> str:
@@ -50,6 +52,7 @@ def _build_controlled_comparison(
     joint_whole_package_once_cost: dict,
     joint_shared_once_cost: dict,
     *,
+    backend: str,
     include_legacy_bytes: bool,
     kernel_dag_by_label: dict[str, int] | None,
     kernel_tokens_by_label: dict[str, int] | None,
@@ -61,11 +64,13 @@ def _build_controlled_comparison(
     }
     baseline_joint = measure_structural_sources(
         baseline_all_sources,
+        backend=backend,
         include_legacy_bytes=include_legacy_bytes,
     )
 
     def _delta_block(treatment_cost: dict) -> dict:
-        dtok = baseline_joint["module_lean_syntax_tokens"] - treatment_cost["module_lean_syntax_tokens"]
+        assert_compatible_measurements(baseline_joint, treatment_cost, context="controlled_comparison")
+        dtok = baseline_joint["module_syntax_tokens"] - treatment_cost["module_syntax_tokens"]
         du = baseline_joint["source_utf8_bytes"] - treatment_cost["source_utf8_bytes"]
         block: dict = {
             "baseline_cost": baseline_joint,
@@ -104,9 +109,10 @@ def _build_controlled_comparison(
                 direct_pkg, {m: {"imports": pkg_mod_map[m]["imports"]} for m in pkg_mod_map}
             )
         )
-        base_m = measure_structural_sources(cum_base_sources, include_legacy_bytes=include_legacy_bytes)
+        base_m = measure_structural_sources(cum_base_sources, backend=backend, include_legacy_bytes=include_legacy_bytes)
         treat_whole_m = measure_structural_sources(
             {**declared_pkg_sources, **cum_treat_sources},
+            backend=backend,
             include_legacy_bytes=include_legacy_bytes,
             kernel_dag_by_module=kernel_dag_by_label,
             kernel_tokens_by_module=kernel_tokens_by_label,
@@ -116,21 +122,23 @@ def _build_controlled_comparison(
                 **{_pack_label_pkg(m): pkg_blobs[m] for m in sorted(cum_treat_pkg)},
                 **cum_treat_sources,
             },
+            backend=backend,
             include_legacy_bytes=include_legacy_bytes,
             kernel_dag_by_module=kernel_dag_by_label,
             kernel_tokens_by_module=kernel_tokens_by_label,
         )
+        assert_compatible_measurements(base_m, treat_whole_m, context=f"controlled_prefix:{pid}")
         row: dict = {
             "papers_count": len(ctrl_prefix) + 1,
             "added_paper_id": pid,
-            "baseline_syntax_tokens": base_m["module_lean_syntax_tokens"],
-            "treatment_whole_package_syntax_tokens": treat_whole_m["module_lean_syntax_tokens"],
-            "treatment_used_closure_syntax_tokens": treat_used_m["module_lean_syntax_tokens"],
+            "baseline_syntax_tokens": base_m["module_syntax_tokens"],
+            "treatment_whole_package_syntax_tokens": treat_whole_m["module_syntax_tokens"],
+            "treatment_used_closure_syntax_tokens": treat_used_m["module_syntax_tokens"],
             "net_syntax_tokens_saved_whole_package": (
-                base_m["module_lean_syntax_tokens"] - treat_whole_m["module_lean_syntax_tokens"]
+                base_m["module_syntax_tokens"] - treat_whole_m["module_syntax_tokens"]
             ),
             "net_syntax_tokens_saved_used_closure": (
-                base_m["module_lean_syntax_tokens"] - treat_used_m["module_lean_syntax_tokens"]
+                base_m["module_syntax_tokens"] - treat_used_m["module_syntax_tokens"]
             ),
         }
         if include_legacy_bytes:
@@ -149,7 +157,8 @@ def _build_controlled_comparison(
         ctrl_prefix.append(row)
 
     return {
-        "primary_metric": "module_lean_syntax_tokens",
+        "primary_metric": "module_syntax_tokens",
+        "measurement_basis": baseline_joint["measurement_basis"],
         "whole_declared_package_charged": _delta_block(joint_whole_package_once_cost),
         "used_closure_charged": _delta_block(joint_shared_once_cost),
         "cumulative_prefix_curve": ctrl_prefix,
@@ -159,7 +168,7 @@ def _build_controlled_comparison(
 def evaluate_cohort(
     manifest_or_path: str | Path | dict,
     *,
-    verify_lean: bool = False,
+    verify_kernel: bool = False,
     lean: str | None = None,
     compile_in_temp: bool = True,
     timeout: int = 180,
@@ -168,6 +177,10 @@ def evaluate_cohort(
     """Evaluate cross-paper package reuse, stratified axioms, and whole-package structural cost."""
     loaded = load_cohort(manifest_or_path)
     manifest = loaded["manifest"]
+    backend_id = manifest.get("backend") or "lean4"
+    backend_impl = get_backend(backend_id)
+    if not isinstance(backend_impl, CohortReuseBackend):
+        raise CorpusError(f"backend {backend_id!r} does not implement CohortReuseBackend")
     pkg = manifest["package"]
     pkg_blobs = loaded["package_blobs"]
     paper_blobs = loaded["paper_blobs"]
@@ -188,7 +201,7 @@ def evaluate_cohort(
     all_used_pkg_closure: set[str] = set()
     all_kernel_pkg_closure: set[str] = set()
 
-    # Pass 1: run optional Lean kernel audits first so module-level alpha-DAG & Lean-parsed
+    # Pass 1: run optional kernel audits first so module-level alpha-DAG & parsed
     # token tables are available for every structural ledger block below.
     for paper in manifest["papers"]:
         pid = paper["paper_id"]
@@ -204,8 +217,8 @@ def evaluate_cohort(
             transitive_fanout[m].add(pid)
         all_used_pkg_closure.update(import_closure)
 
-        if verify_lean:
-            ka = audit_paper_lean(
+        if verify_kernel:
+            ka = backend_impl.audit_cohort_paper(
                 loaded, paper, lean=lean, compile_in_temp=compile_in_temp, timeout=timeout
             )
             kernel_audits[pid] = ka
@@ -227,12 +240,12 @@ def evaluate_cohort(
                     if mod in paper_blobs[pid]:
                         kernel_tokens_by_label[_pack_label_paper(pid, mod)] = tok
 
-    dag_map = kernel_dag_by_label if verify_lean else None
-    ktok_map = kernel_tokens_by_label if verify_lean else None
+    dag_map = kernel_dag_by_label if verify_kernel else None
+    ktok_map = kernel_tokens_by_label if verify_kernel else None
 
     standalone_tokens_sum = 0
     standalone_utf8_sum = 0
-    standalone_dag_sum: int | None = 0 if verify_lean else None
+    standalone_dag_sum: int | None = 0 if verify_kernel else None
     standalone_zlib_sum = 0
     standalone_bzip2_sum = 0
     closure_tokens_sum_across_papers = 0
@@ -247,7 +260,7 @@ def evaluate_cohort(
 
     # Precompute single-module token counts for fast package-closure coverage accounting.
     pkg_measure_single = {
-        m: measure_structural_sources({_pack_label_pkg(m): pkg_blobs[m]})["module_lean_syntax_tokens"]
+        m: measure_structural_sources({_pack_label_pkg(m): pkg_blobs[m]}, backend=backend_id)["module_syntax_tokens"]
         for m in pkg_blobs
     }
 
@@ -267,18 +280,20 @@ def evaluate_cohort(
         }
         own_measure = measure_structural_sources(
             own_sources,
+            backend=backend_id,
             include_legacy_bytes=include_legacy_bytes,
             kernel_dag_by_module=dag_map,
             kernel_tokens_by_module=ktok_map,
         )
         standalone_measure = measure_structural_sources(
             standalone_sources,
+            backend=backend_id,
             include_legacy_bytes=include_legacy_bytes,
             kernel_dag_by_module=dag_map,
             kernel_tokens_by_module=ktok_map,
         )
 
-        standalone_tokens_sum += standalone_measure["module_lean_syntax_tokens"]
+        standalone_tokens_sum += standalone_measure["module_syntax_tokens"]
         standalone_utf8_sum += standalone_measure["source_utf8_bytes"]
         if standalone_dag_sum is not None:
             if "alpha_kernel_dag_nodes" in standalone_measure:
@@ -294,13 +309,14 @@ def evaluate_cohort(
 
         cumulative_paper_sources.update(own_sources)
         cumulative_pkg_closure.update(import_closure)
-        cumulative_standalone_tokens += standalone_measure["module_lean_syntax_tokens"]
+        cumulative_standalone_tokens += standalone_measure["module_syntax_tokens"]
 
         cum_shared = measure_structural_sources(
             {
                 **{_pack_label_pkg(mod): pkg_blobs[mod] for mod in sorted(cumulative_pkg_closure)},
                 **cumulative_paper_sources,
             },
+            backend=backend_id,
             include_legacy_bytes=include_legacy_bytes,
             kernel_dag_by_module=dag_map,
             kernel_tokens_by_module=ktok_map,
@@ -310,6 +326,7 @@ def evaluate_cohort(
                 **{_pack_label_pkg(mod): pkg_blobs[mod] for mod in declared_pkg_names},
                 **cumulative_paper_sources,
             },
+            backend=backend_id,
             include_legacy_bytes=include_legacy_bytes,
             kernel_dag_by_module=dag_map,
             kernel_tokens_by_module=ktok_map,
@@ -323,11 +340,11 @@ def evaluate_cohort(
             "cumulative_used_package_modules": len(cumulative_pkg_closure),
             "amortized_package_syntax_tokens_per_paper": cum_pkg_tokens / k,
             "amortized_package_utf8_bytes_per_paper": cum_pkg_utf8 / k,
-            "joint_shared_once_syntax_tokens": cum_shared["module_lean_syntax_tokens"],
-            "joint_whole_package_once_syntax_tokens": cum_whole["module_lean_syntax_tokens"],
+            "joint_shared_once_syntax_tokens": cum_shared["module_syntax_tokens"],
+            "joint_whole_package_once_syntax_tokens": cum_whole["module_syntax_tokens"],
             "sum_standalone_syntax_tokens": cumulative_standalone_tokens,
             "shared_distribution_deduplication_tokens": (
-                cumulative_standalone_tokens - cum_shared["module_lean_syntax_tokens"]
+                cumulative_standalone_tokens - cum_shared["module_syntax_tokens"]
             ),
         }
         if include_legacy_bytes:
@@ -356,7 +373,7 @@ def evaluate_cohort(
             "external_background_imports": paper.get("external_background_imports", []),
             "paper_only_cost": own_measure,
             "standalone_with_package_closure_cost": standalone_measure,
-            "static_axioms": static_axiom_summary(paper, pkg_mod_map),
+            "static_axioms": backend_impl.static_axiom_summary(paper, pkg_mod_map),
             "kernel_audit": kernel_audits.get(pid),
         })
 
@@ -366,6 +383,7 @@ def evaluate_cohort(
 
     whole_declared_pkg_cost = measure_structural_sources(
         declared_pkg_sources,
+        backend=backend_id,
         include_legacy_bytes=include_legacy_bytes,
         kernel_dag_by_module=dag_map,
         kernel_tokens_by_module=ktok_map,
@@ -373,6 +391,7 @@ def evaluate_cohort(
     used_pkg_closure_cost = (
         measure_structural_sources(
             used_pkg_sources,
+            backend=backend_id,
             include_legacy_bytes=include_legacy_bytes,
             kernel_dag_by_module=dag_map,
             kernel_tokens_by_module=ktok_map,
@@ -382,36 +401,41 @@ def evaluate_cohort(
     )
     joint_papers_only_cost = measure_structural_sources(
         papers_only_sources,
+        backend=backend_id,
         include_legacy_bytes=include_legacy_bytes,
         kernel_dag_by_module=dag_map,
         kernel_tokens_by_module=ktok_map,
     )
     joint_shared_once_cost = measure_structural_sources(
         {**used_pkg_sources, **papers_only_sources},
+        backend=backend_id,
         include_legacy_bytes=include_legacy_bytes,
         kernel_dag_by_module=dag_map,
         kernel_tokens_by_module=ktok_map,
     )
     joint_whole_package_once_cost = measure_structural_sources(
         {**declared_pkg_sources, **papers_only_sources},
+        backend=backend_id,
         include_legacy_bytes=include_legacy_bytes,
         kernel_dag_by_module=dag_map,
         kernel_tokens_by_module=ktok_map,
     )
 
     kernel_closure_cost = None
-    if verify_lean and all_kernel_pkg_closure:
+    if verify_kernel and all_kernel_pkg_closure:
         kernel_pkg_sources = {_pack_label_pkg(m): pkg_blobs[m] for m in sorted(all_kernel_pkg_closure)}
         kernel_closure_cost = {
             "modules": sorted(all_kernel_pkg_closure),
             "package_only": measure_structural_sources(
                 kernel_pkg_sources,
+                backend=backend_id,
                 include_legacy_bytes=include_legacy_bytes,
                 kernel_dag_by_module=dag_map,
                 kernel_tokens_by_module=ktok_map,
             ),
             "joint_with_papers": measure_structural_sources(
                 {**kernel_pkg_sources, **papers_only_sources},
+                backend=backend_id,
                 include_legacy_bytes=include_legacy_bytes,
                 kernel_dag_by_module=dag_map,
                 kernel_tokens_by_module=ktok_map,
@@ -428,6 +452,7 @@ def evaluate_cohort(
             declared_pkg_sources,
             joint_whole_package_once_cost,
             joint_shared_once_cost,
+            backend=backend_id,
             include_legacy_bytes=include_legacy_bytes,
             kernel_dag_by_label=dag_map,
             kernel_tokens_by_label=ktok_map,
@@ -436,8 +461,8 @@ def evaluate_cohort(
         else None
     )
 
-    axiom_ledger = aggregate_axiom_ledger(
-        verify_lean=verify_lean,
+    axiom_ledger = backend_impl.aggregate_axiom_ledger(
+        verify_kernel=verify_kernel,
         kernel_audits=kernel_audits,
         per_paper_reports=per_paper_reports,
     )
@@ -446,7 +471,7 @@ def evaluate_cohort(
         {
             "module": mod,
             "in_declared_package": mod in declared_pkg_names,
-            "module_lean_syntax_tokens": pkg_measure_single[mod],
+            "module_syntax_tokens": pkg_measure_single[mod],
             "utf8_bytes": len(pkg_blobs[mod]),
             "direct_paper_count": len(direct_fanout[mod]),
             "transitive_paper_count": len(transitive_fanout[mod]),
@@ -459,20 +484,22 @@ def evaluate_cohort(
     fanout_rows.sort(key=lambda r: (-r["transitive_paper_count"], -r["direct_paper_count"], r["module"]))
 
     pkg_util_ratio = len(set(used_pkg_names) & set(declared_pkg_names)) / len(declared_pkg_names)
-    whole_pkg_tokens = whole_declared_pkg_cost["module_lean_syntax_tokens"]
+    whole_pkg_tokens = whole_declared_pkg_cost["module_syntax_tokens"]
     obs_coverage_multiplier = (
         closure_tokens_sum_across_papers / whole_pkg_tokens if whole_pkg_tokens > 0 else 0.0
     )
-    shared_dedup_tokens = standalone_tokens_sum - joint_shared_once_cost["module_lean_syntax_tokens"]
+    shared_dedup_tokens = standalone_tokens_sum - joint_shared_once_cost["module_syntax_tokens"]
 
     shared_savings_block: dict = {
-        "module_lean_syntax_tokens": shared_dedup_tokens,
+        "module_syntax_tokens": shared_dedup_tokens,
+        "measurement_basis": backend_impl.syntax_measurement_basis,
         "interpretation": (
             "Deduplication difference between packaging P once across all papers vs. bundling "
             "P's closure independently inside each paper; not a causal no-package baseline comparison."
         ),
     }
     if standalone_dag_sum is not None and "alpha_kernel_dag_nodes" in joint_shared_once_cost:
+        shared_savings_block["dag_measurement_basis"] = backend_impl.dag_measurement_basis
         shared_savings_block["alpha_kernel_dag_nodes"] = (
             standalone_dag_sum - joint_shared_once_cost["alpha_kernel_dag_nodes"]
         )
@@ -486,17 +513,19 @@ def evaluate_cohort(
 
     sum_standalone_block: dict = {
         "paper_count": len(per_paper_reports),
-        "module_lean_syntax_tokens": standalone_tokens_sum,
+        "module_syntax_tokens": standalone_tokens_sum,
+        "measurement_basis": backend_impl.syntax_measurement_basis,
         "source_utf8_bytes": standalone_utf8_sum,
     }
     if standalone_dag_sum is not None:
+        sum_standalone_block["dag_measurement_basis"] = backend_impl.dag_measurement_basis
         sum_standalone_block["alpha_kernel_dag_nodes"] = standalone_dag_sum
     if include_legacy_bytes:
         sum_standalone_block["zlib_9_bytes"] = standalone_zlib_sum
         sum_standalone_block["bzip2_9_bytes"] = standalone_bzip2_sum
 
     compile_timing_summary = None
-    if verify_lean:
+    if verify_kernel:
         per_paper_compile = {
             pid: ka.get("compile_timing")
             for pid, ka in sorted(kernel_audits.items())
@@ -536,7 +565,10 @@ def evaluate_cohort(
         "schema_version": REPORT_SCHEMA_VERSION,
         "cohort_manifest_schema_version": COHORT_SCHEMA_VERSION,
         "phase": COHORT_PHASE,
-        "status": "lean_verified_cross_paper_reuse" if verify_lean else "static_measured_cross_paper_reuse",
+        "backend": backend_id,
+        "measurement_basis": backend_impl.syntax_measurement_basis,
+        "dag_measurement_basis": backend_impl.dag_measurement_basis if verify_kernel else None,
+        "status": "kernel_verified_cross_paper_reuse" if verify_kernel else "static_measured_cross_paper_reuse",
         "study_id": manifest["study_id"],
         "comparison_kind": "controlled_baseline_vs_shared_package" if controlled_comparison else "observational_reuse_ledger",
         "legacy_byte_metrics_included": bool(include_legacy_bytes),
@@ -562,10 +594,10 @@ def evaluate_cohort(
             "module_fanout": fanout_rows,
         },
         "compression": {
-            "primary_metric": "module_lean_syntax_tokens (comments, docstrings, whitespace, and header imports stripped; variable/notation/macro included)",
+            "primary_metric": f"module_syntax_tokens ({backend_impl.syntax_measurement_basis})",
             "secondary_structural_metric": (
-                "alpha_kernel_dag_nodes (strict alpha-equivalent mdata-stripped Lean kernel DAG)"
-                if verify_lean
+                f"alpha_kernel_dag_nodes ({backend_impl.dag_measurement_basis})"
+                if verify_kernel
                 else None
             ),
             "legacy_byte_metrics_included": bool(include_legacy_bytes),
@@ -586,17 +618,17 @@ def evaluate_cohort(
         "papers": per_paper_reports,
         "scope": {
             "mathlib_only": False,
-            "lean_kernel_verified": verify_lean,
+            "kernel_verified": verify_kernel,
             "baseline_without_package_available": controlled_comparison is not None,
             "causal_effect_established": False,
             "informal_statement_faithfulness_verified": False,
             "global_minimum_established": False,
             "training_eligible": False,
             "notes": [
-                "Primary accounting uses module-level Lean syntax tokens and (when --verify-lean is enabled) strict alpha-equivalent kernel DAG nodes, eliminating variable-name length and text-compressor window artifacts.",
-                "External background libraries (Init, Mathlib, TauCeti, cslib, etc.) are tracked by Lake manifest/imports and excluded from local package source tokens.",
-                "Declared assumption / megatheorem axioms are accounted separately from core Lean axioms and sorryAx.",
-                "For AI-generated repositories such as google-deepmind/formal-papers, Lean kernel checks certify derivation from stated definitions/axioms only, not faithfulness to the original informal paper.",
+                f"Primary accounting uses module-level syntax tokens ({backend_impl.syntax_measurement_basis}) and (when --verify-kernel is enabled) strict alpha-normalized kernel DAG nodes ({backend_impl.dag_measurement_basis}), eliminating variable-name length and text-compressor window artifacts.",
+                "External background libraries are tracked by package manifest/imports and excluded from local package source tokens.",
+                "Declared assumption axioms are accounted separately from backend foundation axioms and incomplete/untracked placeholders.",
+                "Kernel checks certify derivation from stated definitions/axioms only, not faithfulness to an original informal paper.",
             ],
         },
     }

@@ -16,8 +16,6 @@ import subprocess
 
 from .corpus import CorpusError
 
-CORE_AXIOMS = ["propext", "Quot.sound", "Classical.choice"]
-KERNEL_AUDITOR = Path(__file__).with_name("KernelAudit.lean")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 

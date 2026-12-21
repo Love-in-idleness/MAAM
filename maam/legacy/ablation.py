@@ -11,9 +11,10 @@ import subprocess
 import tempfile
 import time
 
-from .common import KERNEL_AUDITOR, canonical, data_fingerprints_match, digest, inside, read_object, save_new, seal, unseal
-from .corpus import CorpusError
-from .legacy.migration import load_suite, proof_source, start_session, submit_attempt, task_request
+from ..backends.lean import KERNEL_AUDITOR
+from ..common import canonical, data_fingerprints_match, digest, inside, read_object, save_new, seal, unseal
+from ..corpus import CorpusError
+from .migration import load_suite, proof_source, start_session, submit_attempt, task_request
 
 CHECKER = KERNEL_AUDITOR
 INVENTORY = KERNEL_AUDITOR

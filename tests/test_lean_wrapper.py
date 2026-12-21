@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from maam import Calculator, Corpus, CorpusError
-from maam.lean import export
+from maam.backends.lean.exporter import export
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,19 +20,19 @@ class LeanWrapperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "out.jsonl"
             out.write_text("keep me")
-            with patch("maam.lean.shutil.which", return_value="lean"), self.assertRaisesRegex(CorpusError, "already exists"):
+            with patch("maam.backends.lean.exporter.shutil.which", return_value="lean"), self.assertRaisesRegex(CorpusError, "already exists"):
                 export(temp, "Demo", str(out), targets=[], expand_prefixes=[], runner="lean")
             self.assertEqual(out.read_text(), "keep me")
 
     def test_failed_export_is_not_success(self):
         with tempfile.TemporaryDirectory() as temp:
             result = subprocess.CompletedProcess([], 1, "compile failure", "error")
-            with patch("maam.lean.shutil.which", return_value="lean"), patch("maam.lean.subprocess.run", return_value=result):
+            with patch("maam.backends.lean.exporter.shutil.which", return_value="lean"), patch("maam.backends.lean.exporter.subprocess.run", return_value=result):
                 with self.assertRaisesRegex(CorpusError, "Lean export failed"):
                     export(temp, "Demo", str(Path(temp) / "out.jsonl"), targets=[], expand_prefixes=[], runner="lean")
 
     def test_module_names_are_validated(self):
-        with tempfile.TemporaryDirectory() as temp, patch("maam.lean.shutil.which", return_value="lean"):
+        with tempfile.TemporaryDirectory() as temp, patch("maam.backends.lean.exporter.shutil.which", return_value="lean"):
             with self.assertRaisesRegex(CorpusError, "module must"):
                 export(temp, "Demo;bad", str(Path(temp) / "out.jsonl"), targets=[], expand_prefixes=[], runner="lean")
 
@@ -123,7 +123,7 @@ class LeanWrapperTests(unittest.TestCase):
 
             out_jsonl = work / "out.jsonl"
             exp = subprocess.run(
-                [lean, "--run", str(ROOT / "maam/Export.lean"),
+                [lean, "--run", str(ROOT / "maam/backends/lean/Export.lean"),
                  "--module", "DemoV2", "--source-root", str(work), "--output", str(out_jsonl), "--self-check"],
                 cwd=work, env=env, capture_output=True, text=True,
             )
@@ -156,7 +156,7 @@ class LeanWrapperTests(unittest.TestCase):
             # Explicit --target on non-safe declaration must fail hard.
             bad_out = work / "bad.jsonl"
             bad = subprocess.run(
-                [lean, "--run", str(ROOT / "maam/Export.lean"),
+                [lean, "--run", str(ROOT / "maam/backends/lean/Export.lean"),
                  "--module", "DemoV2", "--target", "loopStub._unsafe_rec", "--output", str(bad_out)],
                 cwd=work, env=env, capture_output=True, text=True,
             )

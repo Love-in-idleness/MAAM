@@ -11,8 +11,8 @@ from unittest.mock import patch
 import zlib
 
 from maam import CorpusError
-from maam.migration import canonical
-from maam.theory import compare_audits, digest, load_experiment
+from maam.legacy.migration import canonical
+from maam.legacy.theory import compare_audits, digest, load_experiment
 from scripts import measure_compressed_reference as measurement
 
 

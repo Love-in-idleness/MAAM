@@ -1,10 +1,10 @@
 """Measure frozen complete source portfolios before and after a theory package.
 
-v2 switches primary accounting from text-byte compressors (`zlib-9`/`bzip2-9`) to
-module-level Lean 4 syntax tokens (`module_lean_syntax_tokens`) and optional strict
-alpha-equivalent kernel DAG nodes (`alpha_kernel_dag_nodes`). Legacy byte metrics
-remain available on opt-in (`include_legacy_bytes=True` / `--legacy-byte-metrics`)
-for comparing against historical v1 archives.
+v3 switches primary accounting to language-neutral module-level syntax tokens
+(`module_syntax_tokens`) and optional strict alpha-equivalent kernel DAG nodes
+(`alpha_kernel_dag_nodes`), tagged with `backend` and `measurement_basis`. Legacy
+byte metrics remain available on opt-in (`include_legacy_bytes=True` /
+`--legacy-byte-metrics`) for comparing against historical v1 archives.
 
 Each route supplies every target. Selection is exact over those finite routes only.
 Formal correctness and the search information boundary are external.
@@ -15,12 +15,14 @@ from pathlib import Path
 
 from . import __version__
 from .attribution import portfolio_attribution
+from .backend import assert_compatible_measurements
+from .backends.registry import get_backend
 from .common import digest, inside, names, nonempty_string, read_object
 from .compression import measure_sources_flat as measure_sources
 from .corpus import CorpusError
 from .structural_cost import measure_structural_sources
 
-PRIMARY_METRICS = ("module_lean_syntax_tokens",)
+PRIMARY_METRICS = ("module_syntax_tokens",)
 LEGACY_METRICS = ("source_utf8_bytes", "zlib_9_bytes", "bzip2_9_bytes")
 METRICS = PRIMARY_METRICS
 STAGES = ("historical", "prepared", "control", "treatment")
@@ -100,26 +102,50 @@ def load_study(path: str | Path) -> dict:
     }
 
 
+def _resolve_study_backend(data: dict) -> str:
+    explicit = data.get("backend")
+    if explicit is not None:
+        if not isinstance(explicit, str) or not explicit.strip():
+            raise CorpusError("study backend must be a nonempty string")
+        return get_backend(explicit).backend_id
+    descriptors = data.get("sources") or {}
+    suffixes = {Path(d["path"]).suffix for d in descriptors.values() if isinstance(d, dict) and isinstance(d.get("path"), str)}
+    if suffixes == {".antt"}:
+        return "antt"
+    if ".antt" in suffixes and ".lean" in suffixes:
+        raise CorpusError("mixed .lean and .antt sources in one precompression study are forbidden")
+    return "lean4"
+
+
 def _flat_route_measure(
     sources: dict[str, bytes],
     *,
+    backend: str,
     include_legacy_bytes: bool,
     kernel_dag_by_module: dict[str, int] | None,
+    kernel_build: str | None = None,
 ) -> dict:
     measured = measure_structural_sources(
         sources,
+        backend=backend,
         include_legacy_bytes=include_legacy_bytes,
         kernel_dag_by_module=kernel_dag_by_module,
+        kernel_build=kernel_build,
     )
     row = {
+        "backend": measured["backend"],
+        "measurement_basis": measured["measurement_basis"],
         "charged_modules": measured["modules"],
-        "module_lean_syntax_tokens": measured["module_lean_syntax_tokens"],
+        "module_syntax_tokens": measured["module_syntax_tokens"],
         "header_tokens": measured["header_tokens"],
         "total_source_tokens": measured["total_source_tokens"],
         "source_utf8_bytes": measured["source_utf8_bytes"],
         "payload_sha256": measured["payload_sha256"],
     }
+    if "kernel_build" in measured:
+        row["kernel_build"] = measured["kernel_build"]
     if "alpha_kernel_dag_nodes" in measured:
+        row["dag_measurement_basis"] = measured["dag_measurement_basis"]
         row["alpha_kernel_dag_nodes"] = measured["alpha_kernel_dag_nodes"]
     if include_legacy_bytes and "legacy_byte_metrics" in measured:
         leg = measured["legacy_byte_metrics"]
@@ -133,11 +159,15 @@ def _flat_route_measure(
 def compare_study(
     path: str | Path,
     *,
+    backend: str | None = None,
     include_legacy_bytes: bool = False,
     kernel_dag_by_module: dict[str, int] | None = None,
+    kernel_build: str | None = None,
 ) -> dict:
     frozen = load_study(path)
     data, blobs = frozen["manifest"], frozen["blobs"]
+    resolved_backend = get_backend(backend).backend_id if backend is not None else _resolve_study_backend(data)
+    impl = get_backend(resolved_backend)
     package = set(data["candidate"]["modules"])
     measured = []
     for route in data["routes"]:
@@ -154,10 +184,17 @@ def compare_study(
         ):
             measures[mode] = _flat_route_measure(
                 {m: blobs[m] for m in charged},
+                backend=resolved_backend,
                 include_legacy_bytes=include_legacy_bytes,
                 kernel_dag_by_module=kernel_dag_by_module,
+                kernel_build=kernel_build,
             )
         measured.append({"id": route["id"], "stage": route["stage"], "costs": measures})
+
+    if len(measured) > 1:
+        ref = measured[0]["costs"]["complete"]
+        for item in measured[1:]:
+            assert_compatible_measurements(ref, item["costs"]["complete"], context=f"precompression:{data['study_id']}")
 
     available = {
         "historical": {"historical"},
@@ -212,9 +249,13 @@ def compare_study(
             },
         }
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "status": "measured_source_portfolios",
-        "primary_metric": "module_lean_syntax_tokens",
+        "backend": resolved_backend,
+        "measurement_basis": impl.syntax_measurement_basis,
+        "dag_measurement_basis": impl.dag_measurement_basis if has_dag else None,
+        "kernel_build": kernel_build,
+        "primary_metric": "module_syntax_tokens",
         "secondary_structural_metrics": ["alpha_kernel_dag_nodes"] if has_dag else [],
         "legacy_byte_metrics_included": bool(include_legacy_bytes),
         "study_id": data["study_id"],
@@ -232,19 +273,20 @@ def compare_study(
             "global_minimum_established": False,
             "selection_scope": "exact over supplied complete routes for each metric and mode",
             "accounting_scope": (
-                "module-level Lean syntax tokens (comments, docstrings, whitespace, and header "
-                "imports stripped; variable/notation/macro commands included); named candidate "
-                "package charged once as a whole; common background modules excluded"
+                f"module-level syntax tokens under {impl.syntax_measurement_basis} "
+                "(comments, whitespace, and bare import headers stripped; module-level "
+                "binders/notations/macros included); named candidate package charged once "
+                "as a whole; common background modules excluded"
             ),
         },
     }
 
 
 def read_precompression_report(path: str | Path) -> dict:
-    """Read either a v1 archived or v2 precompression report with normalized scope metadata."""
+    """Read a v1, v2, or v3 precompression report with normalized scope metadata."""
     report = read_object(Path(path).resolve())
     version = report.get("schema_version")
-    if version not in {1, 2}:
+    if version not in {1, 2, 3}:
         raise CorpusError(f"unsupported precompression report schema_version: {version!r}")
     if version == 1:
         report = dict(report)

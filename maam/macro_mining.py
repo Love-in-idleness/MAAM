@@ -19,51 +19,19 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 import math
 from pathlib import Path
-import re
 
+from .backends.registry import get_backend
 from .corpus import Corpus, CorpusError, Node
-from .lake_project import extract_imports, strip_lean_comments_and_strings
 from .monoids import additive_lengths
-from .structural_cost import split_header_and_code_tokens, tokenize_lean_source
-
-IMPLICIT_AUTOMATION_ATTR_RE = re.compile(
-    r"@\[[^\]]*\b(?:simp|ext|grind|instance|aesop|norm_cast|push_cast)\b[^\]]*\]"
-)
-INSTANCE_DECL_RE = re.compile(
-    r"^[ \t]*(?:@\[[^\]]*\][ \t]*)*(?:(?:public|private|protected|local|noncomputable|scoped)[ \t]+)*instance\b"
-    r"(?:[ \t]*\[[^\]]*\])?[ \t]*([A-Za-z_][A-Za-z0-9_'.]*)",
-    re.MULTILINE,
-)
-ATTR_TAGGED_DECL_RE = re.compile(
-    r"@\[[^\]]*\b(simp|ext|grind|instance|aesop|norm_cast|push_cast)\b[^\]]*\][ \t\r\n]+"
-    r"(?:(?:@\[[^\]]*\][ \t\r\n]+)*)"
-    r"(?:(?:public|private|protected|local|noncomputable|scoped)[ \t]+)*"
-    r"(?:theorem|lemma|def|abbrev|instance)[ \t]+([A-Za-z_][A-Za-z0-9_'.]*)"
-)
 
 
-def detect_implicit_automation_macros(source_texts: dict[str, str]) -> dict[str, dict[str, list[str]]]:
-    """Scan Lean sources for `@[simp]`/`@[ext]`/`@[grind]`/`instance` implicit automation macros.
-
-    Returns a module-scoped mapping `module -> {decl_name_or_suffix -> sorted tags}` to avoid
-    cross-module false positives when two distinct modules define identically named lemmas.
-    """
-    detected: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-    for mod, text in source_texts.items():
-        cleaned = strip_lean_comments_and_strings(text)
-        for m in ATTR_TAGGED_DECL_RE.finditer(cleaned):
-            tag, raw_name = m.group(1), m.group(2)
-            detected[mod][raw_name].add(tag)
-            detected[mod][f"{mod}.{raw_name}"].add(tag)
-        for m in INSTANCE_DECL_RE.finditer(cleaned):
-            raw_name = m.group(1)
-            if raw_name and raw_name != ":":
-                detected[mod][raw_name].add("instance")
-                detected[mod][f"{mod}.{raw_name}"].add("instance")
-    return {
-        mod: {k: sorted(v) for k, v in entries.items()}
-        for mod, entries in detected.items()
-    }
+def detect_implicit_automation_macros(
+    source_texts: dict[str, str],
+    *,
+    backend: str = "lean4",
+) -> dict[str, dict[str, list[str]]]:
+    """Scan formal sources via the selected backend for implicit automation macros."""
+    return get_backend(backend).detect_implicit_automation_macros(source_texts)
 
 
 def _is_implicit_macro(
@@ -137,7 +105,7 @@ def partition_roles(corpus: Corpus, root_targets: list[str] | None = None) -> di
         roots = sorted(
             name
             for name, node in corpus.nodes.items()
-            if node.kind == "theorem"
+            if node.is_proposition
             and not node.compiler_internal
             and not corpus.users[name]
         )
@@ -167,7 +135,7 @@ def partition_roles(corpus: Corpus, root_targets: list[str] | None = None) -> di
             if dep not in pinned and dep not in root_set:
                 stack.append(dep)
         # Definitions/inductives appearing in a target's type pin their definitional closure.
-        if node.kind != "theorem" and node.body:
+        if not node.is_proposition and node.body:
             for dep in node.body:
                 if dep not in pinned and dep not in root_set:
                     stack.append(dep)
@@ -414,15 +382,22 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(union) if union else 1.0
 
 
-def _source_local_repetition(source_texts: dict[str, str], ngram_size: int = 8) -> dict:
+def _source_local_repetition(
+    source_texts: dict[str, str],
+    ngram_size: int = 8,
+    *,
+    backend: str = "lean4",
+) -> dict:
     """Estimate source-level local structural repetition using normalized token n-grams."""
     if not source_texts:
         return {"available": False, "reason": "no source texts supplied"}
+    impl = get_backend(backend)
+    stop_tokens = impl.statement_stop_tokens
     per_module: list[dict] = []
     total_ngrams = 0
     repeated_ngrams = 0
     for mod, text in sorted(source_texts.items()):
-        _, tokens = split_header_and_code_tokens(tokenize_lean_source(text))
+        tokens = list(impl.tokenize_module(text).code_tokens)
         if len(tokens) < ngram_size:
             per_module.append({
                 "module": mod,
@@ -432,16 +407,9 @@ def _source_local_repetition(source_texts: dict[str, str], ngram_size: int = 8) 
             })
             continue
         # Normalize local lowercase identifiers to `<id>` to catch alpha-equivalent repeated clauses,
-        # while keeping keywords and capitalized constants intact.
-        keywords = {
-            "theorem", "lemma", "def", "structure", "inductive", "class", "instance",
-            "where", "by", "have", "let", "fun", "match", "with", "if", "then", "else",
-            "intro", "intros", "exact", "apply", "rw", "simp", "rfl", "calc", "show",
-            "from", "variable", "namespace", "section", "end", "open", "import", "in",
-            "forall", "exists", "Prop", "Type", "Sort",
-        }
+        # while keeping backend keywords and capitalized constants intact.
         norm = [
-            ("<id>" if (tok[0].islower() and "." not in tok and tok not in keywords) else tok)
+            ("<id>" if (tok[0].islower() and "." not in tok and tok not in stop_tokens) else tok)
             for tok in tokens
         ]
         counts = Counter(tuple(norm[i : i + ngram_size]) for i in range(len(norm) - ngram_size + 1))
@@ -459,15 +427,24 @@ def _source_local_repetition(source_texts: dict[str, str], ngram_size: int = 8) 
     per_module.sort(key=lambda r: (-r["repeated_ngram_ratio"], r["module"]))
     return {
         "available": True,
+        "backend": impl.backend_id,
+        "measurement_basis": impl.syntax_measurement_basis,
         "ngram_size": ngram_size,
         "overall_repeated_ngram_ratio": round(repeated_ngrams / total_ngrams, 6) if total_ngrams else 0.0,
         "top_repetitive_modules": per_module[:10],
     }
 
 
-def _redundant_import_summary(corpus: Corpus, live: set[str], source_texts: dict[str, str]) -> dict:
+def _redundant_import_summary(
+    corpus: Corpus,
+    live: set[str],
+    source_texts: dict[str, str],
+    *,
+    backend: str = "lean4",
+) -> dict:
     if not source_texts:
         return {"available": False, "reason": "no source texts supplied"}
+    impl = get_backend(backend)
     # Build live module-to-module kernel dependency graph.
     live_mod_deps: dict[str, set[str]] = defaultdict(set)
     for name in live:
@@ -483,12 +460,12 @@ def _redundant_import_summary(corpus: Corpus, live: set[str], source_texts: dict
     potentially_redundant = 0
     details = []
     for mod, text in sorted(source_texts.items()):
-        imps = extract_imports(text)
+        imps = impl.extract_imports(text)
         used_mods = live_mod_deps.get(mod, set())
         unused = [
             imp for imp in imps
             if imp not in used_mods and not any(u.startswith(imp + ".") for u in used_mods)
-            and imp not in {"Init", "Std"}
+            and imp not in {"Init", "Std", "Prim"}
         ]
         total_imports += len(imps)
         potentially_redundant += len(unused)
@@ -496,6 +473,7 @@ def _redundant_import_summary(corpus: Corpus, live: set[str], source_texts: dict
             details.append({"module": mod, "declared_imports": len(imps), "unreferenced_imports": unused})
     return {
         "available": True,
+        "backend": impl.backend_id,
         "total_declared_imports": total_imports,
         "potentially_redundant_imports": potentially_redundant,
         "redundant_import_ratio": round(potentially_redundant / total_imports, 6) if total_imports else 0.0,
@@ -566,10 +544,12 @@ def mine_macros(
     cost_unit: str = "auto",
     implicit_macro_names: list[str] | set[str] | None = None,
     source_texts: dict[str, str] | None = None,
+    backend: str | None = None,
     top_k: int = 30,
 ) -> dict:
     """Run greedy candidate macro-set discovery, dominator clustering, and compression-debt audit."""
     corpus = corpus_or_path if isinstance(corpus_or_path, Corpus) else Corpus.load(corpus_or_path)
+    resolved_backend = backend or corpus.backend or "lean4"
     unit = _select_cost_unit(corpus, cost_unit)
     part = partition_roles(corpus, root_targets=root_targets)
     roots = part["roots"]
@@ -578,7 +558,11 @@ def mine_macros(
     sig_used_by_live = part["sig_used_by_live"]
 
     explicit_implicit = set(implicit_macro_names or ())
-    detected_implicit = detect_implicit_automation_macros(source_texts or {})
+    detected_implicit = (
+        detect_implicit_automation_macros(source_texts or {}, backend=resolved_backend)
+        if source_texts
+        else {}
+    )
 
     sig_costs: dict[str, int] = {}
     body_costs: dict[str, int] = {}
@@ -620,7 +604,7 @@ def mine_macros(
                 "body_cost": body_costs[name],
             })
             continue
-        if node.kind != "theorem":
+        if not node.is_proposition:
             eligibility[name] = "protected_non_theorem"
             continue
         if name in sig_used_by_live:
@@ -783,6 +767,7 @@ def mine_macros(
     return {
         "schema_version": 1,
         "status": "experimental_greedy_macro_mining",
+        "backend": resolved_backend,
         "corpus_id": corpus.corpus_id,
         "cost_unit": unit,
         "root_targets": roots,
@@ -818,13 +803,15 @@ def mine_macros(
         "compression_debt_profile": {
             "definition": "factorable_redundancy_and_dead_code_only_not_monolithic_penalty",
             "kernel_factorable_redundancy": kernel_redundancy,
-            "source_local_repetition": _source_local_repetition(source_texts or {}),
+            "source_local_repetition": _source_local_repetition(source_texts or {}, backend=resolved_backend),
             "dead_and_redundant_code": {
                 "dead_user_declarations": len(dead_user_nodes),
                 "total_user_declarations": len(user_nodes),
                 "dead_declaration_ratio": round(dead_ratio, 6),
                 "dead_declaration_names": sorted(n.name for n in dead_user_nodes)[:top_k],
-                "redundant_imports": _redundant_import_summary(corpus, live, source_texts or {}),
+                "redundant_imports": _redundant_import_summary(
+                    corpus, live, source_texts or {}, backend=resolved_backend
+                ),
             },
         },
         "descriptive_structural_stats": {

@@ -68,7 +68,7 @@ class PaperAnalysisTests(unittest.TestCase):
         self.assertLess(info["l1_residual"],1e-12)
 
     def test_actual_index_roundtrip_and_plot_generation(self):
-        from maam.index import score_index
+        from maam.legacy.index import score_index
         rows=[{"record":"metadata","revision":"synthetic-scc-test"},
               {"record":"node","name":"p","kind":"primitive","signature":{},"body":None},
               {"record":"node","name":"A","module":"Mathlib.Test","kind":"definition","signature":{"p":1},"body":{"B":2},"source":{"status":"named_source","tokens":10}},

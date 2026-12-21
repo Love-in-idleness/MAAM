@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from maam import CorpusError
-from maam.migration import (load_suite, start_session, task_request, submit_attempt,
+from maam.legacy.migration import (load_suite, start_session, task_request, submit_attempt,
                             session_report, compare_sessions, save_new, seal)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,10 +69,10 @@ class MigrationTests(unittest.TestCase):
 
     def test_failure_and_interruption_consume_attempts(self):
         session = self.session()
-        with patch("maam.migration.verify_attempt", side_effect=KeyboardInterrupt):
+        with patch("maam.legacy.migration.verify_attempt", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 submit_attempt(session, self.payload(session))
-        with patch("maam.migration.verify_attempt", side_effect=self.fake("inconclusive")):
+        with patch("maam.legacy.migration.verify_attempt", side_effect=self.fake("inconclusive")):
             for _ in range(2):
                 submit_attempt(session, self.payload(session))
             with self.assertRaisesRegex(CorpusError, "attempt budget exhausted"):
@@ -91,7 +91,7 @@ class MigrationTests(unittest.TestCase):
 
     def test_deleting_attempt_artifacts_does_not_restore_budget(self):
         session = self.session()
-        with patch("maam.migration.verify_attempt", side_effect=self.fake("rejected")):
+        with patch("maam.legacy.migration.verify_attempt", side_effect=self.fake("rejected")):
             for _ in range(3):
                 result = submit_attempt(session, self.payload(session))
                 shutil.rmtree(result["artifact"])
@@ -109,10 +109,10 @@ class MigrationTests(unittest.TestCase):
 
     def test_full_package_charged_once_and_only_common_tasks_compared(self):
         before, after = self.session(), self.session("treatment")
-        with patch("maam.migration.verify_attempt", side_effect=self.fake(proof=100)):
+        with patch("maam.legacy.migration.verify_attempt", side_effect=self.fake(proof=100)):
             for task in ("d01","d02","d03"):
                 submit_attempt(before, self.payload(before,task))
-        with patch("maam.migration.verify_attempt", side_effect=self.fake(proof=40,package=80)):
+        with patch("maam.legacy.migration.verify_attempt", side_effect=self.fake(proof=40,package=80)):
             for task in ("d01","d02"):
                 submit_attempt(after, self.payload(after,task))
         c = compare_sessions(before, after)
@@ -124,9 +124,9 @@ class MigrationTests(unittest.TestCase):
     def test_best_observed_attempt_is_selected_without_erasing_failures(self):
         session = self.session()
         for cost in (100,40):
-            with patch("maam.migration.verify_attempt", side_effect=self.fake(proof=cost)):
+            with patch("maam.legacy.migration.verify_attempt", side_effect=self.fake(proof=cost)):
                 submit_attempt(session,self.payload(session))
-        with patch("maam.migration.verify_attempt", side_effect=self.fake("rejected")):
+        with patch("maam.legacy.migration.verify_attempt", side_effect=self.fake("rejected")):
             submit_attempt(session,self.payload(session))
         row=session_report(session)["tasks"][0]
         self.assertEqual(row["selected"]["attempt"],2)
@@ -141,7 +141,7 @@ class MigrationTests(unittest.TestCase):
 
     def test_tampered_attempt_and_config_are_detected(self):
         session = self.session()
-        with patch("maam.migration.verify_attempt",side_effect=self.fake()):
+        with patch("maam.legacy.migration.verify_attempt",side_effect=self.fake()):
             submit_attempt(session,self.payload(session))
         proof=session/"attempts/d01/001/Proof.lean"
         proof.write_text(proof.read_text()+"\n")

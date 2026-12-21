@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from maam import CorpusError
-from maam.index import score_index
+from maam.legacy.index import score_index
 
 
 class IndexTests(unittest.TestCase):

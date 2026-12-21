@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from maam import lean_sandbox as sandbox
-from maam.migration import verify_attempt
+from maam.backends.lean import sandbox as sandbox
+from maam.legacy.migration import verify_attempt
 
 
 class MethodSandboxTests(unittest.TestCase):

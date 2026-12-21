@@ -903,7 +903,7 @@ def render_unroll_slice_md(
             "",
             "1. **Mechanical Pre-Unroll**: Run `compress_pipeline.py unroll --analyze-dir <analyze-dir> --mode inline --workdir <unroll-dir>` to prune dead code and mechanically inline eligible single-caller helpers automatically.",
             "2. **Dissolve Top Clusters First (`C1`, `C2`, ...)**: For each large cluster in §3, generate its cluster workbench (`--mode cluster --cluster Ck`) and ask: *can its internal `def`s / round-trip lemmas be deleted completely and replaced by a direct proof or simpler witness for the exit edge?* Do NOT merely polish inside existing lemma boxes.",
-            "3. **Fast Edit Loop + Stop-Loss**: Iterate with `compress_pipeline.py check` (~1–10s), run `compress_pipeline.py verify --overwrite` at cluster milestones and final handoff, preserve docstrings on retained public declarations, drop redundant imports, and stop once an extra pass yields `< 2%` improvement on both `module_lean_syntax_tokens` (`source_tokens`) and `alpha_kernel_dag_nodes` (`expr_nodes`).",
+            "3. **Fast Edit Loop + Stop-Loss**: Iterate with `compress_pipeline.py check` (~1–10s), run `compress_pipeline.py verify --overwrite` at cluster milestones and final handoff, preserve docstrings on retained public declarations, drop redundant imports, and stop once an extra pass yields `< 2%` improvement on both `module_syntax_tokens` (`source_tokens`) and `alpha_kernel_dag_nodes` (`expr_nodes`).",
             "",
         ]
     )
@@ -1033,7 +1033,7 @@ def diff_refactor_ledger(
             measure_payload(charged)
             if charged
             else {
-                "module_lean_syntax_tokens": 0,
+                "module_syntax_tokens": 0,
                 "header_tokens": 0,
                 "source_utf8_bytes": 0,
                 "zlib_9_bytes": 0,
@@ -1047,7 +1047,7 @@ def diff_refactor_ledger(
         src_rows = audit_obj.get("sources", [])
         alpha_dag = sum(int(r.get("alpha_kernel_dag_nodes", r.get("expr_nodes", 0))) for r in src_rows)
         return {
-            "module_lean_syntax_tokens": payload["module_lean_syntax_tokens"],
+            "module_syntax_tokens": payload["module_syntax_tokens"],
             "header_tokens": payload["header_tokens"],
             "alpha_kernel_dag_nodes": alpha_dag,
             "source_tokens": sum(int(r.get("source_tokens", 0)) for r in src_rows),
@@ -1071,7 +1071,7 @@ def diff_refactor_ledger(
         "before_metrics": b_met,
         "after_metrics": a_met,
         "delta": {
-            "module_lean_syntax_tokens_saved": b_met["module_lean_syntax_tokens"] - a_met["module_lean_syntax_tokens"],
+            "module_syntax_tokens_saved": b_met["module_syntax_tokens"] - a_met["module_syntax_tokens"],
             "alpha_kernel_dag_nodes_saved": b_met["alpha_kernel_dag_nodes"] - a_met["alpha_kernel_dag_nodes"],
             "source_tokens_saved": b_met["source_tokens"] - a_met["source_tokens"],
             "source_utf8_bytes_saved": b_met["source_utf8_bytes"] - a_met["source_utf8_bytes"],

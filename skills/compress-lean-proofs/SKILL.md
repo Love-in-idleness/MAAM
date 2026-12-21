@@ -51,10 +51,10 @@ Pick an explicit target edition before refactoring:
   concise proofs without opaque tactic golf (`--edition readable` disables
   automated `by grind` collapse). **Preserve existing public declaration
   docstrings (`/-- ... -/`)** — never strip public docs; optimize genuine
-  structural complexity (**`module_lean_syntax_tokens`** and strict
+  structural complexity (**`module_syntax_tokens`** and strict
   **`alpha_kernel_dag_nodes`** / `expr_nodes`, with `code_only_zlib_9_bytes`
   retained as secondary legacy telemetry).
-- **`compact` (default):** Minimal `module_lean_syntax_tokens`, strict
+- **`compact` (default):** Minimal `module_syntax_tokens`, strict
   `alpha_kernel_dag_nodes`, and UTF-8 / compressed byte sizes—aggressively
   inline thin wrappers and allow verified `by grind` / `by grind [h...]`
   collapse (never `native_decide`, which triggers `Lean.ofReduceBool`
@@ -167,7 +167,7 @@ full kernel equivalence auditing:
 3. **Stop-Loss / Diminishing-Returns Rule:** Once all dead branches, over-strong
    interfaces, heavy exclusive bottlenecks, redundant imports, and obvious shared
    helpers are resolved, **stop polishing** as soon as an additional pass yields
-   `< 2%` reduction in both `module_lean_syntax_tokens` (`source_tokens`) and
+   `< 2%` reduction in both `module_syntax_tokens` (`source_tokens`) and
    `alpha_kernel_dag_nodes` (`expr_nodes`) (or after at most 2 targeted polish
    passes). Do not burn dozens of steps micro-golfing single tactic lines.
 
@@ -213,7 +213,7 @@ recording:
 - `weakened_or_retyped_intermediates` (changed intermediate signatures);
 - `reproved_declarations` & newly `introduced_helpers` (with caller counts);
 - `dropped_imports` / `added_imports`, `docstrings_before` / `docstrings_after` /
-  `docstrings_dropped`, and exact deltas in **`module_lean_syntax_tokens`**,
+  `docstrings_dropped`, and exact deltas in **`module_syntax_tokens`**,
   strict **`alpha_kernel_dag_nodes`** (`expr_nodes`), `source_tokens`, UTF-8
   bytes, `zlib-9`, `bzip2-9`, and legacy comment-stripped (`code_only_*`) sizes.
 

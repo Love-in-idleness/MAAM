@@ -21,6 +21,16 @@ VALID_KINDS = frozenset({
     "conjecture",
     "opaque",
     "inductive",
+    "structure",
+    "constructor",
+    "recursor",
+    "quotient",
+})
+
+NON_PROPOSITION_KINDS = frozenset({
+    "primitive",
+    "inductive",
+    "structure",
     "constructor",
     "recursor",
     "quotient",
@@ -125,6 +135,13 @@ class Node:
     partial_def: bool = False
     compiler_internal: bool = False
     scc_members: tuple[str, ...] = ()
+    proposition: bool | None = None
+    unfolded_dependencies: tuple[str, ...] | None = None
+    backend_telemetry: dict | None = None
+
+    @property
+    def is_proposition(self) -> bool:
+        return self.proposition is True or (self.proposition is None and self.kind == "theorem")
 
     @property
     def edges(self) -> dict[str, int]:
@@ -138,9 +155,9 @@ class Corpus:
         if (
             not isinstance(data, dict)
             or type(data.get("schema_version")) is not int
-            or data["schema_version"] not in {1, 2}
+            or data["schema_version"] not in {1, 2, 3}
         ):
-            raise CorpusError("expected a corpus object with schema_version 1 or 2")
+            raise CorpusError("expected a corpus object with schema_version 1, 2, or 3")
         self.schema_version = data["schema_version"]
         self.corpus_id = data.get("corpus_id")
         if not isinstance(self.corpus_id, str) or not self.corpus_id.strip():
@@ -151,6 +168,20 @@ class Corpus:
         self.provenance = data.get("provenance", {})
         if not isinstance(self.provenance, dict):
             raise CorpusError("provenance must be an object")
+        self.backend: str | None = data.get("backend") or self.provenance.get("backend")
+        self.measurement_basis: str | None = data.get("measurement_basis") or self.provenance.get("measurement_basis")
+        self.dag_measurement_basis: str | None = (
+            data.get("dag_measurement_basis") or self.provenance.get("dag_measurement_basis")
+        )
+        self.kernel_build: str | None = data.get("kernel_build") or self.provenance.get("kernel_build")
+        for label, val in (
+            ("backend", self.backend),
+            ("measurement_basis", self.measurement_basis),
+            ("dag_measurement_basis", self.dag_measurement_basis),
+            ("kernel_build", self.kernel_build),
+        ):
+            if val is not None and (not isinstance(val, str) or not val.strip()):
+                raise CorpusError(f"{label} must be a non-empty string when provided")
         raw = data.get("nodes")
         if not isinstance(raw, list) or not raw:
             raise CorpusError("nodes must be a non-empty array")
@@ -210,6 +241,27 @@ class Corpus:
             comp_tree_log2 = optional_nonneg_float(
                 row.get("body_compound_tree_to_dag_log2"), f"{name}.body_compound_tree_to_dag_log2"
             )
+            if "proposition" in row:
+                prop_val = row["proposition"]
+                if prop_val is not None and type(prop_val) is not bool:
+                    raise CorpusError(f"{name}.proposition must be boolean or null")
+            elif kind == "theorem":
+                prop_val = True
+            elif kind in NON_PROPOSITION_KINDS:
+                prop_val = False
+            else:
+                prop_val = None
+            raw_unfolded = row.get("unfolded_dependencies")
+            unfolded_deps: tuple[str, ...] | None = None
+            if raw_unfolded is not None:
+                if not isinstance(raw_unfolded, list) or any(
+                    not isinstance(u, str) or not u for u in raw_unfolded
+                ):
+                    raise CorpusError(f"{name}.unfolded_dependencies must be a list of non-empty strings")
+                unfolded_deps = tuple(sorted(set(raw_unfolded)))
+            telemetry = row.get("backend_telemetry")
+            if telemetry is not None and not isinstance(telemetry, dict):
+                raise CorpusError(f"{name}.backend_telemetry must be an object")
             self.nodes[name] = Node(
                 name=name,
                 kind=kind,
@@ -229,6 +281,9 @@ class Corpus:
                 body_compound_tree_to_dag_log2=comp_tree_log2,
                 partial_def=row.get("partial_def", False),
                 compiler_internal=row.get("compiler_internal", False),
+                proposition=prop_val,
+                unfolded_dependencies=unfolded_deps,
+                backend_telemetry=telemetry,
             )
         # Sorting makes every report and power iteration independent of input row order.
         self.nodes = dict(sorted(self.nodes.items()))
@@ -310,6 +365,9 @@ class Corpus:
                     body_compound_tree_to_dag_log2=n.body_compound_tree_to_dag_log2,
                     partial_def=n.partial_def,
                     compiler_internal=n.compiler_internal,
+                    proposition=n.proposition,
+                    unfolded_dependencies=n.unfolded_dependencies,
+                    backend_telemetry=n.backend_telemetry,
                 )
             else:
                 comp_set = set(comp)
@@ -372,6 +430,11 @@ class Corpus:
                     partial_def=any(self.nodes[m].partial_def for m in comp),
                     compiler_internal=all(self.nodes[m].compiler_internal for m in comp),
                     scc_members=tuple(comp),
+                    proposition=(
+                        True if any(self.nodes[m].proposition is True for m in comp)
+                        else False if all(self.nodes[m].proposition is False for m in comp)
+                        else None
+                    ),
                 )
                 if len(sample) < 20:
                     sample.append({"representative": rep, "size": len(comp), "members": comp[:10]})
@@ -447,9 +510,13 @@ class Corpus:
                             "body_compound_dag_nodes",
                             "body_tree_to_dag_log2",
                             "body_compound_tree_to_dag_log2",
+                            "unfolded_dependencies",
+                            "backend_telemetry",
                         ):
                             if row.get(opt) is not None:
                                 node[opt] = row[opt]
+                        if "proposition" in row:
+                            node["proposition"] = row["proposition"]
                         if "declaration_tokens" not in node and isinstance(row.get("source"), dict):
                             src = row["source"]
                             if src.get("tokens") is not None:
@@ -457,17 +524,34 @@ class Corpus:
                             if "split_status" not in node and src.get("split_status") is not None:
                                 node["split_status"] = src["split_status"]
                         nodes.append(node)
-                provenance = {k: v for k, v in meta.items() if k not in {"record", "schema_version", "corpus_id", "length_basis"}}
-                provenance.setdefault("kind", "lean_export")
+                provenance = {
+                    k: v for k, v in meta.items()
+                    if k not in {
+                        "record",
+                        "schema_version",
+                        "corpus_id",
+                        "length_basis",
+                        "backend",
+                        "measurement_basis",
+                        "dag_measurement_basis",
+                        "kernel_build",
+                    }
+                }
+                backend_name = meta.get("backend")
+                provenance.setdefault("kind", f"{backend_name}_export" if backend_name else "corpus_export")
                 if summary_rec is not None:
                     provenance["export_summary"] = summary_rec
+                default_prefix = backend_name or "corpus"
                 data = {
                     "schema_version": meta.get("schema_version", 1),
-                    "corpus_id": meta.get("corpus_id") or f"lean:{meta.get('module') or path.stem}",
+                    "corpus_id": meta.get("corpus_id") or f"{default_prefix}:{meta.get('module') or path.stem}",
                     "length_basis": meta.get("length_basis", "references"),
                     "provenance": provenance,
                     "nodes": nodes,
                 }
+                for key in ("backend", "measurement_basis", "dag_measurement_basis", "kernel_build"):
+                    if meta.get(key) is not None:
+                        data[key] = meta[key]
                 return cls(data, condense_cycles=condense_cycles)
             rest = handle.read()
             try:

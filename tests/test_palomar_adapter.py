@@ -11,8 +11,9 @@ import unittest
 from unittest.mock import patch
 
 from maam import CorpusError, cli
-from maam.cross_paper_reuse import discover_reuse_cohort, evaluate_cohort
-from maam.palomar_adapter import (
+from maam.accounting import evaluate_cohort
+from maam.backends.lean.discovery import discover_reuse_cohort
+from maam.backends.lean.palomar import (
     inspect_palomar_repo,
     palomar_repo_to_cohort_paper,
     run_comparator_check,
@@ -89,7 +90,7 @@ class PalomarAdapterTests(unittest.TestCase):
             self.assertEqual(entry["palomar"]["challenge_module"], "Challenge")
 
             cohort["papers"] = [entry]
-            report = evaluate_cohort(cohort, verify_lean=False)
+            report = evaluate_cohort(cohort, verify_kernel=False)
             self.assertEqual(report["status"], "static_measured_cross_paper_reuse")
             self.assertEqual(report["package_summary"]["used_closure_module_count"], 1)
             self.assertEqual(report["papers"][0]["paper_id"], "palomar:demo-001")
@@ -106,15 +107,15 @@ class PalomarAdapterTests(unittest.TestCase):
     def test_comparator_check_honest_unavailable_and_mocked_execution(self):
         with tempfile.TemporaryDirectory() as td:
             _, repo = _make_palomar_fixture(Path(td))
-            with patch("maam.palomar_adapter.shutil.which", return_value=None):
+            with patch("maam.backends.lean.palomar.shutil.which", return_value=None):
                 res = run_comparator_check(repo, comparator_bin="nonexistent-comparator")
             self.assertEqual(res["status"], "comparator_unavailable")
             self.assertFalse(res["comparator_executed"])
             self.assertIsNone(res["verified"])
 
             ok_proc = subprocess.CompletedProcess([], 0, "OK", "")
-            with patch("maam.palomar_adapter.shutil.which", return_value="/usr/bin/comparator"), \
-                 patch("maam.palomar_adapter.subprocess.run", return_value=ok_proc):
+            with patch("maam.backends.lean.palomar.shutil.which", return_value="/usr/bin/comparator"), \
+                 patch("maam.backends.lean.palomar.subprocess.run", return_value=ok_proc):
                 res_ok = run_comparator_check(repo)
             self.assertEqual(res_ok["status"], "comparator_verified")
             self.assertTrue(res_ok["verified"])

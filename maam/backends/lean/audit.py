@@ -10,10 +10,12 @@ import subprocess
 import tempfile
 import time
 
-from .common import CORE_AXIOMS, KERNEL_AUDITOR, inside, read_object
-from .corpus import CorpusError
-from .external_discovery import topological_order
-from .lake_project import resolve_lean_search_paths, toolchain_sysroot
+from ...common import inside, read_object
+from ...corpus import CorpusError
+from . import KERNEL_AUDITOR
+from .discovery import topological_order
+from .project import resolve_lean_search_paths, toolchain_sysroot
+from .tokenizer import DAG_MEASUREMENT_BASIS, FOUNDATION_AXIOMS, SYNTAX_MEASUREMENT_BASIS
 
 EXTERNAL_AUDITOR = KERNEL_AUDITOR
 
@@ -159,7 +161,7 @@ def audit_paper_lean(
             "auditedModules": sorted(paper_mods),
             "packagePrefixes": pkg["prefixes"],
             "paperPrefixes": paper_prefixes,
-            "allowedCoreAxioms": policy.get("core_axioms", list(CORE_AXIOMS)),
+            "allowedCoreAxioms": policy.get("foundation_axioms", list(FOUNDATION_AXIOMS)),
             "declaredAssumptionAxioms": policy.get("declared_assumption_axioms", []),
             "declaredAssumptionPrefixes": policy.get("declared_assumption_prefixes", []),
             "sources": source_entries,
@@ -184,7 +186,11 @@ def audit_paper_lean(
                 f"KernelAudit.lean failed for {pid}:\n{(proc.stdout + proc.stderr)[-4000:]}"
             )
         audit = read_object(audit_out)
+        audit["backend"] = "lean4"
+        audit["measurement_basis"] = SYNTAX_MEASUREMENT_BASIS
+        audit["dag_measurement_basis"] = DAG_MEASUREMENT_BASIS
         audit["toolchain_banner"] = version_str
+        audit["kernel_build"] = version_str
         audit["compile_timing"] = {
             "compiled_in_temp": bool(compile_in_temp),
             "compile_seconds_by_module": compile_seconds_by_module,
@@ -230,20 +236,21 @@ def static_axiom_summary(paper: dict, pkg_mod_map: dict[str, dict]) -> dict:
     }
 
 
-def aggregate_axiom_ledger(*, verify_lean: bool, kernel_audits: dict[str, dict], per_paper_reports: list[dict]) -> dict:
-    if verify_lean:
-        core_set = sorted({a for ka in kernel_audits.values() for a in ka["axioms"]["core_axioms"]})
+def aggregate_axiom_ledger(*, verify_kernel: bool, kernel_audits: dict[str, dict], per_paper_reports: list[dict]) -> dict:
+    if verify_kernel:
+        foundation_set = sorted({a for ka in kernel_audits.values() for a in ka["axioms"]["core_axioms"]})
         declared_set = sorted({a for ka in kernel_audits.values() for a in ka["axioms"]["declared_assumption_axioms"]})
         untracked_set = sorted({a for ka in kernel_audits.values() for a in ka["axioms"]["untracked_or_sorry_axioms"]})
         unsafe_set = sorted({u for ka in kernel_audits.values() for u in ka["axioms"]["unsafe_dependencies"]})
         return {
-            "verification_mode": "lean_kernel_audited",
-            "core_axioms": core_set,
+            "verification_mode": "kernel_audited",
+            "backend": "lean4",
+            "foundation_axioms": foundation_set,
             "declared_assumption_axioms": declared_set,
             "untracked_or_sorry_axioms": untracked_set,
             "unsafe_dependencies": unsafe_set,
             "clean_kernel_axioms": not untracked_set and not unsafe_set,
-            "unconditional_core_only": not untracked_set and not unsafe_set and not declared_set,
+            "unconditional_foundation_only": not untracked_set and not unsafe_set and not declared_set,
             "papers_with_declared_assumptions": sorted(
                 pid for pid, ka in kernel_audits.items() if ka["axioms"]["declared_assumption_axioms"]
             ),
@@ -253,6 +260,7 @@ def aggregate_axiom_ledger(*, verify_lean: bool, kernel_audits: dict[str, dict],
         }
     return {
         "verification_mode": "static_source_only",
+        "backend": "lean4",
         "papers_with_static_sorry_or_admit": sorted(
             r["paper_id"] for r in per_paper_reports
             if r["static_axioms"]["sorry_or_admit_tokens_in_paper"] > 0
@@ -270,5 +278,5 @@ def aggregate_axiom_ledger(*, verify_lean: bool, kernel_audits: dict[str, dict],
             ax for r in per_paper_reports for ax in r["static_axioms"]["paper_axiom_declarations"]
         }),
         "clean_kernel_axioms": None,
-        "unconditional_core_only": None,
+        "unconditional_foundation_only": None,
     }

@@ -12,7 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from maam.theory import CORE_AXIOMS, load_experiment, run_experiment
+from maam.legacy.theory import CORE_AXIOMS, load_experiment, run_experiment
 
 
 def require(condition, message="theory package check failed"):

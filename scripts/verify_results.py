@@ -61,7 +61,7 @@ def main():
     if reference.exists():
         from scripts.check_theory_package import check_reference
         from maam.common import data_fingerprints_match
-        from maam.theory import compare_audits, load_experiment
+        from maam.legacy.theory import compare_audits, load_experiment
         experiment = ROOT / "experiments/hom_kernel/experiment.json"
         frozen = load_experiment(experiment)
         report = json.loads(reference.read_text())

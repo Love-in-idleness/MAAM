@@ -1,8 +1,8 @@
-# MAAM · 形式化数学组织与评估工具集
+# MAAM · 形式化数学组织与多后端评估工具集
 
 [English](README.md)
 
-MAAM 是一套用于测量 Lean 形式化数学组织方式的研究工具。它一方面计算 Lean 声明的静态压缩与依赖指标，另一方面在固定基础库与隔离核验环境中，评估引入可复用理论包（定义、引理与桥接）前后的完整成本变化。
+MAAM 是一套面向多证明助手（目前已实现 **Lean 4** 与 **AnTT** 双后端）的形式化数学组织与压缩评估研究工具。语言无关的数学与评估核心只依赖带成本的依赖图、结构化审计结论及显式测量口径，具体证明助手的词法切分、内核导出与核验逻辑则以可插拔后端隔离在 `maam/backends/` 下。
 
 ## 快速开始
 
@@ -11,32 +11,37 @@ MAAM 是一套用于测量 Lean 形式化数学组织方式的研究工具。它
 ```bash
 python -m maam score --corpus examples/paper_simple_lemma.json --name simple_lemma --format text
 python -m maam rank --corpus examples/toy_corpus.json --format text
+python -m maam audit-project --backend antt --project /path/to/antt/lib
+python -m maam export-corpus --backend antt --project /path/to/antt/lib --output data/std.jsonl
 ```
 
-第一条命令测量 `A ∧ B → B` 的给定证明，返回约化压缩指标 `T0 = 1` 与证明/命题长度比 `I0 = 4/3`；第二条对小型示例语料进行排序。所有结果均依赖选定的语料、表示方式与原始边界。
+第一条命令测量 `A ∧ B → B` 的给定证明，返回约化压缩指标 `T0 = 1` 与证明/命题长度比 `I0 = 4/3`；第二条对小型示例语料进行排序；后两条对 AnTT 工程执行无缓存内核审计与语料导出。所有指标均绑定于显式 `measurement_basis`、`kernel_build` 与原始边界，绝不跨后端静默比较。
 
 ## 文档导航
 
-### 研究目标与计划
-- [项目架构与多管道解耦说明](docs/ARCHITECTURE.zh-CN.md) — 四管道职责划分、`maam/` 四层无倒挂依赖、数据指纹溯源策略与 `v0.1.0` 归档边界。
+### 研究目标与架构
+- [项目架构与多后端解耦说明](docs/ARCHITECTURE.zh-CN.md) — 原理-实现三层解耦、拆分后端协议、口径防混算守卫、四管道边界与 `v0.1.0` 归档说明。
+- [AnTT 后端技术说明](docs/ANTT_BACKEND.zh-CN.md) — 纯 Python `"antt stored items 2"` 二进制解码器、新鲜 `antt report --no-cache` + `antt-export` 两段式审计、三值 `proposition` 角色以及 `std` 库实测校准结果。
 - [工具复用与整包压缩目标](docs/REUSE_COMPRESSION_OBJECTIVE.zh-CN.md) — 当前阶段主问题、完整成本口径、选证规则与停止条件。
 - [研究计划与进度](docs/RESEARCH_PLAN.zh-CN.md) — 里程碑（M0–M4）、已观测实验证据与未完成的研究问题。
 
 ### 使用与技术指南
 - [指标与操作定义](docs/METRICS.zh-CN.md) — `T0`、`I0`、PageRank `I1`、`E_finite` 及解释边界。
 - [数据输入格式](docs/DATA.zh-CN.md) — 引用语料 JSON 结构、大数精度处理与有限证明超图。
-- [Lean 接口说明](lean/README.zh-CN.md) — 从 Lean 4.24.0 工程导出声明与依赖。
+- [Lean 接口说明](lean/README.zh-CN.md) — 从 Lean 4 工程导出声明与依赖（`maam export-corpus --backend lean4`）。
 - [理论包评估指南](docs/THEORY_PACKAGES.zh-CN.md) — 隔离 Lean 核验与整包成本账本。
 - [证明预压缩与整包分账](docs/PROOF_PRECOMPRESSION.md) — 只读完整路线计量入口（`maam precompression --study ...`），共享模块计一次，区分可选采用、完整建库与已建库复用。
-- [独立证明压缩 Skill 指南](docs/PROOF_COMPRESSION_SKILL.zh-CN.md) — 零 `maam` 依赖的独立证明压缩管线（`skills/compress-lean-proofs/`），支持死声明裁剪、冗余导入收敛、局部重写、跨模块共享引理抽取与向 MAAM 的只读交接。
-- [跨论文理论包复用与多仓库 Lean 4 接入](docs/EXTERNAL_REUSE.zh-CN.md) — 面向 `PaperLib` / `formal-papers` 等外部 Lake 仓库群的跨论文复用发现、三类公理分层内核审计与整包压缩计量（`maam external-discover`、`maam external-reuse`）。
+- [独立证明压缩 Skill 指南](docs/PROOF_COMPRESSION_SKILL.zh-CN.md) — 零 `maam` 依赖的独立 Lean 4 证明压缩管线（`skills/compress-lean-proofs/`），支持死声明裁剪、冗余导入收敛、局部重写、Clean-Room 盲盒重证、跨模块共享引理抽取与向 MAAM 的只读交接。
+- [跨论文理论包复用与多仓库 Lean 4 接入](docs/EXTERNAL_REUSE.zh-CN.md) — 面向外部 Lake 仓库群的跨论文复用发现、三类公理分层内核审计与整包压缩计量（`maam external-discover`、`maam external-reuse --verify-kernel`）。
 - [固定快照复现指南](docs/REPRODUCTION.zh-CN.md) — Mathlib 固定快照（`d167cc6dc962ab340507362ea2f4bcfcff44f01b`）与单子覆盖实验（[复现状态](results/reproduction_status.json)；完整 `reports/` 归档于 `archive/experiments` 分支与 `v0.2.0` Release）。
 
 ## 当前进展
 
-- **已实现**：四管道解耦架构：（1）独立证明压缩 Skill（`skills/compress-lean-proofs/`，经 `.agents/skills.json` 自动发现），承担死声明裁剪、冗余导入收敛、局部压缩、跨模块共享引理抽取与 Challenge-Solution 内核核验；（2）MAAM 只读结构化评价与核算核心（同量纲静态几何指标、基于共享 `MAAMSyntax.lean` 的安全过滤 Lean 4 导出、严格 α-等价 DAG 内核审计、`precompression` 与 `external-reuse` 模块级结构主账本及 `--legacy-byte-metrics` 历史兼容开关、实验性 `mine-macros` 贪心宏集与可因子化压缩债、`palomar-inspect` Palomar/`comparator` 适配以及隔离于 `maam/legacy/` 的兼容层）；（3）可复现 Release 图表生成脚本（`scripts/generate_release_charts.py`）。全部历史 `experiments/`、原始 `results/` 与 `reports/` 永久保存于 `archive/experiments` 分支，拆分前的一体版本封存于 `v0.1.0` Release，跑通结果包与可视化图表发布在 GitHub Release（`v0.2.0`+）。
-- **已观测**：在 M1 同态/核参考迁移中，局部证明体从 `77` 缩至 `29` 个源码 token，但计入候选包后非共享源码从 `89` 增至 `353` token；在四题群论基准（[examples/hom_kernel_compression/](examples/hom_kernel_compression/)）上，独立 Skill 将基线证明从 `1985` 压至 `1651` token（净减 `980` UTF-8 字节，归档版 `zlib-9` `1786 → 1660` 字节），并经只读交接通过 `maam precompression` 核验。完整验证 JSON 与结果图表见 `v0.2.0` Release 附件及 `archive/experiments` 分支。
-- **未完成**：旧工具基线充分优化、严格因果概念归因、大范围预留任务迁移、自动多轮候选搜索与学习闭环验收仍待完成。
+- **已实现**：原理-实现解耦的多后端架构（`v0.3.0`）：（1）语言无关数学与评估核心（`score`/`rank`/`efficiency`/`precompression`/`mine-macros`/`accounting`），统一采用 `module_syntax_tokens` 主指标，内置 `measurement_basis` 与 `kernel_build` 强制一致守卫以及三值 `proposition: true | false | null` 角色模型；（2）可插拔 **Lean 4** 后端（[maam/backends/lean/](maam/backends/lean/)），内聚 `MAAMSyntax.lean`、`Export.lean`、`KernelAudit.lean`、Palomar/`comparator` 适配与 Lake 跨论文发现；（3）可插拔 **AnTT** 后端（[maam/backends/antt/](maam/backends/antt/)），以纯 Python 解码器直读官方 `antt-export` 的 `"antt stored items 2"` 二进制流（零自定义 Rust 工具），结合 `antt report --no-cache` 完成新鲜内核审计，分离 `derived_dag_nodes` 与 `@clauses`，观测 `reaches_univalence` 与 `CofSym` 受控展开边界；（4）零 `maam` 依赖的独立证明压缩 Skill（[skills/compress-lean-proofs/](skills/compress-lean-proofs/)）。历史协议模块隔离在 `maam/legacy/`，顶层兼容垫片已全部清除；历史完整实验与报告归档于 `archive/experiments` 分支与 `v0.1.0` 标签。
+- **已观测**：
+  - **AnTT `std` 标准库全量校准（85 模块、2,455 条自有声明含 9 条 `@generated` + 29 条 `Prim.*` 边界）**：无缓存新鲜运行 `antt report --no-cache`（`0.84s`）与 `antt-export`（`1.62s`），结论 `verified_clean`（0 公理、0 原生扩展、0 洞）；测得 `module_syntax_tokens = 185,503`（`antt-syntax-v1`）、归并后 `alpha_kernel_dag_nodes = 275,264`（`antt-stored-items-2-dag-v1`）、独立计列的内核派生 `derived_dag_nodes = 3,426`、原始内核项总计 `354,389`；其中 `109` 条声明传递到达单价性 `V`、`429` 条声明显式展开了不透明边界，投影依赖图 0 环且零非 `Prim.*` 边界泄漏；`mine-macros` 识别出 `109` 条隐式自动化/展开宏与 `397` 条声明导入。
+  - **Lean 4 既有基准**：M1 同态/核参考迁移中局部证明体从 `77` 缩至 `29` token，但计入候选包后非共享源码从 `89` 增至 `353` token；四题群论基准（[examples/hom_kernel_compression/](examples/hom_kernel_compression/)）上，独立 Skill 将基线证明从 `1985` 压至 `1651` token 并经只读交接通过 `maam precompression` 核验。
+- **未完成**：AnTT 跨论文复用队列、可选 `antt-core --kernel proved` 慢内核交叉复核、旧工具基线充分优化、严格因果概念归因、大范围预留任务迁移、自动多轮候选搜索与学习闭环验收仍待完成。
 
 ## 参考文献
 

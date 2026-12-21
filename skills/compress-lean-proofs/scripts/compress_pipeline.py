@@ -75,7 +75,7 @@ _TRY_THIS_EXACT_RE = re.compile(
 
 def _select_key(route: dict, mode: str, *, baseline_tokens: int | None = None):
     m = route["metrics"]
-    tok = m.get("module_lean_syntax_tokens", m["source_tokens"])
+    tok = m.get("module_syntax_tokens", m["source_tokens"])
     dag = m.get("alpha_kernel_dag_nodes", m["expr_nodes"])
     if mode == "fast":
         return (m["compile_seconds"], tok, dag, m["source_utf8_bytes"])
@@ -508,7 +508,7 @@ def run_compression(
     current_res = baseline
     current_sources = dict(sources)
     current_audited = list(audited_modules)
-    baseline_tokens = baseline["metrics"].get("module_lean_syntax_tokens", baseline["metrics"]["source_tokens"])
+    baseline_tokens = baseline["metrics"].get("module_syntax_tokens", baseline["metrics"]["source_tokens"])
 
     # ---- Tier 1A: Dead declaration tree-shaking ----
     target_names = {t["name"] for t in baseline["audit"]["targets"]}
@@ -998,9 +998,9 @@ def run_compression(
         "baseline_metrics": b_met,
         "compressed_metrics": c_met,
         "delta": {
-            "module_lean_syntax_tokens_saved": (
-                b_met.get("module_lean_syntax_tokens", b_met["source_tokens"])
-                - c_met.get("module_lean_syntax_tokens", c_met["source_tokens"])
+            "module_syntax_tokens_saved": (
+                b_met.get("module_syntax_tokens", b_met["source_tokens"])
+                - c_met.get("module_syntax_tokens", c_met["source_tokens"])
             ),
             "alpha_kernel_dag_nodes_saved": (
                 b_met.get("alpha_kernel_dag_nodes", b_met["expr_nodes"])

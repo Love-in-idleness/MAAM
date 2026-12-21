@@ -21,20 +21,16 @@ from maam import (
     Corpus,
     CorpusError,
     ProofSystem,
-    ablation,
+    accounting,
     attribution,
     cli,
     common,
     compression,
-    cross_paper_reuse,
-    index as maam_index,
-    lake_project,
-    lean as maam_lean,
-    migration,
     precompression,
-    theory,
 )
+from maam.backends.lean import exporter as maam_lean, project as lake_project
 from maam.common import canonical, data_fingerprints_match, digest, save_new, seal, unseal
+from maam.legacy import ablation, index as maam_index, migration, theory
 
 ROOT = Path(__file__).resolve().parents[1]
 _SCI_AVAILABLE = all(importlib.util.find_spec(pkg) for pkg in ("numpy", "scipy", "matplotlib"))
@@ -48,35 +44,62 @@ class CoreAndIndexRegressionTests(unittest.TestCase):
             proc = subprocess.run(
                 [sys.executable, "-I", "-c",
                  "import sys; sys.path.insert(0, sys.argv[1]); "
-                 "import maam.common, maam.compression, maam.structural_cost, maam.precompression, "
-                 "maam.lake_project, maam.external_discovery, maam.external_audit, "
-                 "maam.external_accounting, maam.cross_paper_reuse, maam.macro_mining, "
-                 "maam.palomar_adapter, maam.ablation",
+                 "import maam.common, maam.cohort, maam.backend, maam.compression, maam.structural_cost, "
+                 "maam.precompression, maam.accounting, maam.macro_mining, "
+                 "maam.backends.registry, maam.backends.lean.backend, maam.backends.lean.project, "
+                 "maam.backends.lean.discovery, maam.backends.lean.audit, maam.backends.lean.palomar, "
+                 "maam.backends.antt.backend, maam.backends.antt.tokenizer, maam.backends.antt.project, "
+                 "maam.backends.antt.export_reader, maam.backends.antt.audit, maam.backends.antt.exporter, "
+                 "maam.legacy.ablation",
                  temp],
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_modern_evaluation_layer_has_no_reverse_dependency_on_legacy_modules(self):
-        forbidden = {"migration", "theory", "baseline", "reuse", "legacy"}
-        for name in (
+        forbidden = {"migration", "theory", "baseline", "reuse", "legacy", "ablation", "index"}
+        modern_paths = [
             "common.py",
+            "cohort.py",
+            "backend.py",
             "compression.py",
             "structural_cost.py",
             "precompression.py",
-            "lake_project.py",
-            "external_discovery.py",
-            "external_audit.py",
-            "external_accounting.py",
-            "cross_paper_reuse.py",
+            "accounting.py",
             "macro_mining.py",
-            "palomar_adapter.py",
-        ):
-            tree = ast.parse((ROOT / "maam" / name).read_text(encoding="utf-8"), filename=name)
+            "backends/lean/project.py",
+            "backends/lean/tokenizer.py",
+            "backends/lean/discovery.py",
+            "backends/lean/audit.py",
+            "backends/lean/palomar.py",
+            "backends/lean/backend.py",
+        ]
+        for rel in modern_paths:
+            tree = ast.parse((ROOT / "maam" / rel).read_text(encoding="utf-8"), filename=rel)
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom) and node.level >= 1 and node.module:
                     top = node.module.split(".")[0]
-                    self.assertNotIn(top, forbidden, f"maam/{name} should not import .{node.module}")
+                    self.assertNotIn(top, forbidden, f"maam/{rel} should not import {node.module}")
+
+    def test_language_neutral_core_has_no_direct_lean_imports(self):
+        for rel in (
+            "common.py",
+            "cohort.py",
+            "corpus.py",
+            "calculator.py",
+            "backend.py",
+            "structural_cost.py",
+            "precompression.py",
+            "accounting.py",
+            "macro_mining.py",
+        ):
+            src = (ROOT / "maam" / rel).read_text(encoding="utf-8")
+            tree = ast.parse(src, filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    parts = set(node.module.split("."))
+                    self.assertNotIn("lean", parts, f"language-neutral maam/{rel} must not import Lean backend directly")
+                    self.assertNotIn("antt", parts, f"language-neutral maam/{rel} must not import AnTT backend directly")
 
     def test_data_fingerprints_match_enforces_data_and_allows_code_evolution(self):
         rec = {"suite_sha256": "a" * 64, "source_sha256": {"M": "b" * 64}, "checker_sha256": "1" * 64}
@@ -155,8 +178,8 @@ class CoreAndIndexRegressionTests(unittest.TestCase):
                 tmp_path = Path(cmd[cmd.index("--output") + 1])
                 tmp_path.write_text("{not valid json", encoding="utf-8")
                 return subprocess.CompletedProcess(cmd, 0, "", "")
-            with patch("maam.lean.shutil.which", return_value="/opt/bin/lake"), \
-                 patch("maam.lean.subprocess.run", side_effect=fake_run):
+            with patch("maam.backends.lean.exporter.shutil.which", return_value="/opt/bin/lake"), \
+                 patch("maam.backends.lean.exporter.subprocess.run", side_effect=fake_run):
                 with self.assertRaises(CorpusError):
                     maam_lean.export(str(proj), "Demo", str(out), targets=[], expand_prefixes=[], runner="/opt/bin/lake")
             self.assertFalse(out.exists())
@@ -166,8 +189,8 @@ class CoreAndIndexRegressionTests(unittest.TestCase):
             target = Path(temp) / "uncreated_dir" / "target.json"
             dangling = Path(temp) / "dangling.json"
             dangling.symlink_to(target)
-            with patch("maam.lean.shutil.which", return_value="/opt/bin/lake"), \
-                 patch("maam.lean.subprocess.run", side_effect=AssertionError("must not invoke lean")):
+            with patch("maam.backends.lean.exporter.shutil.which", return_value="/opt/bin/lake"), \
+                 patch("maam.backends.lean.exporter.subprocess.run", side_effect=AssertionError("must not invoke lean")):
                 with self.assertRaisesRegex(CorpusError, "output already exists"):
                     maam_lean.export(str(proj), "Demo", str(dangling), targets=[], expand_prefixes=[], runner="lake")
             self.assertFalse(target.exists())

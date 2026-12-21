@@ -8,7 +8,7 @@ import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
-from maam.migration import start_session, task_request, save_new
+from maam.legacy.migration import start_session, task_request, save_new
 
 def require(condition, message="skill packager check failed"):
     if not condition:

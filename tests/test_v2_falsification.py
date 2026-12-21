@@ -20,9 +20,11 @@ import time
 import unittest
 
 from maam import Calculator, Corpus
-from maam.common import CORE_AXIOMS, KERNEL_AUDITOR
+from maam.backends.lean import FOUNDATION_AXIOMS, KERNEL_AUDITOR
 from maam.macro_mining import build_monoid_planted_macro_corpus, mine_macros
-from maam.structural_cost import count_lean_module_tokens
+from maam.structural_cost import count_module_tokens
+
+CORE_AXIOMS = list(FOUNDATION_AXIOMS)
 
 ROOT = Path(__file__).resolve().parents[1]
 LEAN_BIN = shutil.which("lean")
@@ -129,7 +131,7 @@ class V2FalsificationTests(unittest.TestCase):
         ):
             with tempfile.TemporaryDirectory(prefix=f"maam-f2-{label}-") as td:
                 audit, _ = _compile_and_audit(Path(td), "InvMod", src)
-                py_tok = count_lean_module_tokens(src)["module_lean_syntax_tokens"]
+                py_tok = count_module_tokens(src)["module_syntax_tokens"]
                 lean_src = audit["sources"][0]
                 results[label] = {
                     "py_tokens": py_tok,
@@ -240,7 +242,7 @@ class V2FalsificationTests(unittest.TestCase):
                 env = os.environ.copy()
                 env["LEAN_PATH"] = str(work)
                 eproc = subprocess.run(
-                    [LEAN_BIN, "--run", str(ROOT / "maam/Export.lean"),
+                    [LEAN_BIN, "--run", str(ROOT / "maam/backends/lean/Export.lean"),
                      "--module", "CtrlMod", "--source-root", str(work), "--output", str(out_jsonl)],
                     cwd=work, env=env, capture_output=True, text=True,
                 )

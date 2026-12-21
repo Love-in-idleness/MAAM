@@ -29,22 +29,33 @@ def direct_metrics(signature_wrapped: int, body_wrapped: int | None,
 
 class Calculator:
     def __init__(self, corpus: Corpus, *, alpha=0.85, beta=0.5, smoothing=1e-12,
-                 tolerance=1e-12, max_iterations=1000, include_compiler_internal=False):
+                 tolerance=1e-12, max_iterations=1000, include_compiler_internal=False,
+                 comparison_targets: list[str] | None = None):
         if not math.isfinite(beta) or not 0 <= beta <= 1:
             raise CorpusError("beta must satisfy 0 <= beta <= 1")
         if not math.isfinite(smoothing) or not 0 < smoothing < 1:
             raise CorpusError("smoothing must satisfy 0 < smoothing < 1")
+        if comparison_targets is not None:
+            for target in comparison_targets:
+                if target not in corpus.nodes:
+                    raise CorpusError(f"unknown comparison target: {target}")
         self.corpus = corpus
         self.include_compiler_internal = bool(include_compiler_internal)
+        self.comparison_targets = tuple(dict.fromkeys(comparison_targets)) if comparison_targets is not None else None
         self._emit_v2_fields = (
             corpus.schema_version >= 2
             or "export_summary" in corpus.provenance
+            or corpus.backend is not None
+            or corpus.measurement_basis is not None
+            or corpus.kernel_build is not None
             or any(
                 n.declaration_tokens is not None
                 or n.signature_dag_nodes is not None
                 or n.body_dag_nodes is not None
                 or n.partial_def
                 or n.compiler_internal
+                or n.unfolded_dependencies is not None
+                or n.backend_telemetry is not None
                 for n in corpus.nodes.values()
             )
         )
@@ -122,6 +133,7 @@ class Calculator:
             }
             if self._emit_v2_fields:
                 row.update({
+                    "proposition": n.proposition,
                     "log2_U_per_source_token": log2_u_per_tok,
                     "declaration_tokens": n.declaration_tokens,
                     "split_status": n.split_status,
@@ -134,6 +146,10 @@ class Calculator:
                     "partial_def": n.partial_def,
                     "compiler_internal": n.compiler_internal,
                 })
+                if n.unfolded_dependencies is not None:
+                    row["unfolded_dependencies"] = list(n.unfolded_dependencies)
+                if n.backend_telemetry is not None:
+                    row["backend_telemetry"] = n.backend_telemetry
             self.raw[name] = row
         # Conjectures, undefined ratios and admitted proofs do not supply interest evidence.
         available = {k: v for k, v in self.raw.items()
@@ -149,17 +165,49 @@ class Calculator:
                     for k in corpus.nodes}
         pi, self.convergence = pagerank(corpus.edges, teleport, alpha=alpha,
                                         tolerance=tolerance, max_iterations=max_iterations)
-        self.filtered_compiler_internal_theorems = sum(
-            1 for k in available
-            if corpus.nodes[k].kind == "theorem"
-            and corpus.nodes[k].compiler_internal
-            and not self.include_compiler_internal
-        )
-        eligible = {
-            k: pi[k] for k in available
-            if corpus.nodes[k].kind == "theorem"
-            and (self.include_compiler_internal or not corpus.nodes[k].compiler_internal)
-        }
+        has_propositions = any(n.is_proposition for n in corpus.nodes.values())
+        if self.comparison_targets is not None:
+            target_set = set(self.comparison_targets)
+            self.comparison_basis = "caller_supplied_targets"
+            self.filtered_compiler_internal_theorems = sum(
+                1 for k in available
+                if k in target_set
+                and corpus.nodes[k].compiler_internal
+                and not self.include_compiler_internal
+            )
+            eligible = {
+                k: pi[k] for k in available
+                if k in target_set
+                and (self.include_compiler_internal or not corpus.nodes[k].compiler_internal)
+            }
+        elif has_propositions:
+            self.comparison_basis = "propositions"
+            self.filtered_compiler_internal_theorems = sum(
+                1 for k in available
+                if corpus.nodes[k].is_proposition
+                and corpus.nodes[k].compiler_internal
+                and not self.include_compiler_internal
+            )
+            eligible = {
+                k: pi[k] for k in available
+                if corpus.nodes[k].is_proposition
+                and (self.include_compiler_internal or not corpus.nodes[k].compiler_internal)
+            }
+        else:
+            self.comparison_basis = "all_bodied_declarations_no_proposition_kind"
+            self.filtered_compiler_internal_theorems = sum(
+                1 for k in available
+                if corpus.nodes[k].kind != "primitive"
+                and corpus.nodes[k].body is not None
+                and corpus.nodes[k].compiler_internal
+                and not self.include_compiler_internal
+            )
+            eligible = {
+                k: pi[k] for k in available
+                if corpus.nodes[k].kind != "primitive"
+                and corpus.nodes[k].body is not None
+                and (self.include_compiler_internal or not corpus.nodes[k].compiler_internal)
+            }
         scores = percentiles(eligible)
         self.cohort_size = len(scores)
         for k, v in self.raw.items():
@@ -168,6 +216,8 @@ class Calculator:
                       "eligible_for_score": k in scores})
             if k not in available:
                 v["notes"].append("I1 is graph mass only here; unavailable intrinsic metrics were not imputed")
+            if self.comparison_basis == "all_bodied_declarations_no_proposition_kind" and k in scores:
+                v["notes"].append("corpus lacks native proposition distinction; percentile spans all bodied declarations")
             if k in scores and len(scores) < 20:
                 v["notes"].append("small comparison cohort: this percentile is not a calibrated judgement of mathematical value")
 
@@ -184,6 +234,16 @@ class Calculator:
             "sources": ["https://arxiv.org/html/2603.20396v1#S5",
                         "https://arxiv.org/abs/2604.06107v1"],
         }
+        if self.corpus.backend is not None:
+            meta["backend"] = self.corpus.backend
+        if self.corpus.measurement_basis is not None:
+            meta["measurement_basis"] = self.corpus.measurement_basis
+        if self.corpus.dag_measurement_basis is not None:
+            meta["dag_measurement_basis"] = self.corpus.dag_measurement_basis
+        if self.corpus.kernel_build is not None:
+            meta["kernel_build"] = self.corpus.kernel_build
+        if self._emit_v2_fields or self.comparison_basis != "propositions":
+            meta["comparison_basis"] = self.comparison_basis
         if self._emit_v2_fields or self.filtered_compiler_internal_theorems > 0:
             meta["filtered_compiler_internal_theorems"] = self.filtered_compiler_internal_theorems
         if self._emit_v2_fields or self.corpus.scc_summary.get("condense_cycles_enabled"):

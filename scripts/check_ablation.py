@@ -10,8 +10,8 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from maam import CorpusError
-from maam.ablation import load_study, measure_attempt, run_study
-from maam.migration import save_new, start_session, submit_attempt, task_request
+from maam.legacy.ablation import load_study, measure_attempt, run_study
+from maam.legacy.migration import save_new, start_session, submit_attempt, task_request
 
 STUDY=ROOT/"experiments/hom_kernel_ablation/study.json"
 

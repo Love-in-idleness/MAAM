@@ -12,9 +12,9 @@ import unittest
 from unittest.mock import patch
 
 from maam import CorpusError
-from maam.ablation import (cost, frontier_relation, load_study, package_uses,
+from maam.legacy.ablation import (cost, frontier_relation, load_study, package_uses,
                            pareto, portfolio, validate_module)
-from maam.theory import digest
+from maam.legacy.theory import digest
 from maam.cli import main
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -168,7 +168,7 @@ class AblationTests(unittest.TestCase):
         for goals,status,expected in [([],"no_common_tasks",2),(["a"],"frontier_budget_exhausted",2),
                                       (["a"],"exact_finite_portfolio",0)]:
             report={"status":"observed_ablation","common_measured_tasks":goals,"frontiers":{"baseline":{"status":status}}}
-            with patch("shutil.which",return_value="/tool/lean"), patch("maam.ablation.run_study",return_value=report), redirect_stdout(io.StringIO()):
+            with patch("shutil.which",return_value="/tool/lean"), patch("maam.legacy.ablation.run_study",return_value=report), redirect_stdout(io.StringIO()):
                 actual=main(["ablation","--study",str(STUDY),"--workdir","unused"])
             self.assertEqual(actual,expected)
 

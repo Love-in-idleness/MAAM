@@ -16,8 +16,11 @@ import tempfile
 import time
 
 from .. import __version__
-from ..common import CORE_AXIOMS, KERNEL_AUDITOR, digest, inside, names, nonempty_string, read_object
+from ..backends.lean import FOUNDATION_AXIOMS, KERNEL_AUDITOR
+from ..common import digest, inside, names, nonempty_string, read_object
 from ..corpus import CorpusError
+
+CORE_AXIOMS = list(FOUNDATION_AXIOMS)
 
 VERSION = 1
 CHECKER = KERNEL_AUDITOR

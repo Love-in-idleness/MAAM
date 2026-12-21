@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Synchronize the shared `MAAMSyntax` block from `maam/MAAMSyntax.lean` into
-standalone Lean entrypoints (`maam/Export.lean`, `maam/KernelAudit.lean`).
+"""Synchronize the shared `MAAMSyntax` block from `maam/backends/lean/MAAMSyntax.lean` into
+standalone Lean entrypoints (`maam/backends/lean/Export.lean`, `maam/backends/lean/KernelAudit.lean`).
 
 Keeping the shared block embedded verbatim ensures `lean --run Export.lean` and
 `lean --run KernelAudit.lean` remain zero-dependency single-file scripts across
@@ -14,10 +14,10 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "maam" / "MAAMSyntax.lean"
+SOURCE = ROOT / "maam" / "backends" / "lean" / "MAAMSyntax.lean"
 TARGETS = (
-    ROOT / "maam" / "Export.lean",
-    ROOT / "maam" / "KernelAudit.lean",
+    ROOT / "maam" / "backends" / "lean" / "Export.lean",
+    ROOT / "maam" / "backends" / "lean" / "KernelAudit.lean",
 )
 BEGIN_MARKER = "-- BEGIN MAAM_SHARED_SYNTAX"
 END_MARKER = "-- END MAAM_SHARED_SYNTAX"
@@ -43,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Sync shared MAAMSyntax block into Lean entrypoints")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--write", action="store_true", help="write synchronized blocks into targets")
-    group.add_argument("--check", action="store_true", help="verify targets match maam/MAAMSyntax.lean verbatim")
+    group.add_argument("--check", action="store_true", help="verify targets match maam/backends/lean/MAAMSyntax.lean verbatim")
     args = parser.parse_args(argv)
 
     shared_block = extract_block(SOURCE.read_text(encoding="utf-8"), SOURCE)
@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"OUT OF SYNC: {p.relative_to(ROOT)}", file=sys.stderr)
             print("Run: python3 scripts/sync_lean_shared.py --write", file=sys.stderr)
             return 1
-        print("OK: Export.lean and KernelAudit.lean match maam/MAAMSyntax.lean verbatim")
+        print("OK: Export.lean and KernelAudit.lean match maam/backends/lean/MAAMSyntax.lean verbatim")
         return 0
     if mismatched:
         for p in mismatched:

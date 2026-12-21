@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import quote
 
-from .corpus import CorpusError
+from ..corpus import CorpusError
 
 
 def score_index(path: str, name: str) -> dict:

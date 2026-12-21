@@ -1,20 +1,23 @@
 # MAAM 工程开发规范
 
 - **交流语言**：使用简体中文与用户沟通，不使用中英双语对照格式。
-- **四管道解耦与架构边界**：
-  - 项目按四条独立管道解耦维护：① 语料图指标计算器（`maam/` 基础层）；② 独立证明压缩与重构 Skill（`skills/compress-lean-proofs/`，零 `maam` 依赖）；③ 只读整包计量、归因与跨论文复用审计（`maam/` 评估层）；④ 外部求解/生成 Agent。
-  - 禁止将证明改写器、单一厂商 LLM API/计费包装或一次性试跑控制器重新耦合回 `maam/` 核心包；现代评估层（`common`、`compression`、`precompression`、`lake_project`、`cross_paper_reuse`）不得反向导入历史协议层（`migration`、`theory`）。
+- **原理-实现解耦与四管道边界**：
+  - 项目按四条独立管道解耦维护：① 语料图指标计算器（`maam/` 语言无关数学核心）；② 独立证明压缩与重构 Skill（`skills/compress-lean-proofs/`，零 `maam` 依赖）；③ 只读多后端结构计量、归因与审计引擎（`maam/` 评估层 + `maam/backends/{lean,antt}/` 可插拔后端）；④ 外部求解/生成 Agent。
+  - 数学与评估核心（`common`、`corpus`、`calculator`、`backend`、`structural_cost`、`precompression`、`macro_mining`、`accounting`）不得直接导入具体证明助手实现（如 `maam.backends.lean` 或 `maam.backends.antt`），仅通过 `maam.backends.registry` 与分层协议（`SourceAnalysisBackend`、`KernelExportBackend`、`CohortReuseBackend`）调度；各后端之间（如 `antt` 与 `lean`）及全部现代评估层对 `maam/legacy/` 保持零反向导入。
+  - 禁止将证明改写器、单一厂商 LLM API/计费包装或一次性试跑控制器重新耦合回 `maam/` 核心包；禁止在无下游需求时保留顶层兼容别名或双键名冗余。
+- **口径隔离、构建溯源与计量诚实性**：
+  - 统一使用语言无关指标名 `module_syntax_tokens`、`alpha_kernel_dag_nodes` 与后端自有 `foundation_axioms`，每份结构账本必须附带显式 `measurement_basis`（如 `lean4-syntax-v1`、`antt-syntax-v1`、`lean4-expr-alpha-dag-v1`、`antt-stored-items-2-dag-v1`）与 `kernel_build`，严禁跨后端或跨内核构建静默比较指标。
+  - 无原生 `Prop` 区分的后端（如 AnTT）使用三值 `proposition: true | false | null` 与显式目标声明，不得隐式伪造定理类型；AnTT 仅接受本次运行新鲜调用官方 `antt`（`--no-cache`）与 `antt-export` 产生的导出文件，不引入自定义 Rust 查询工具。
+  - 完整保留失败与中断尝试；候选理论包与共享辅助模块按整包计费一次；未知或核验未通过的指标（如含洞模块的 `alpha_kernel_dag_nodes`）保持 `null`，严禁记为零，不得宣称已找到全局最短证明。
 - **分支分层、证据归档与 Release 策略**：
-  - `main` 分支仅保留工程源码、独立 Skills、核心文档及 CI 必需的最小活跃夹具（`examples/`、活跃 `experiments/*` 套件与确定性回归基线），不得向 `main` 提交大体积原始实验日志、临时构建产物或重型历史证据包。
+  - `main` 分支仅保留工程源码、独立 Skills、核心文档及 CI 必需的最小活跃夹具（`examples/`、活跃 `experiments/*` 套件、小型官方向量夹具 `tests/fixtures/` 与确定性回归基线），不得向 `main` 提交大体积原始实验日志、临时构建产物或重型历史证据包。
   - `archive/experiments` 分支永久保存全部历史冻结实验定义（`experiments/`）、完整原始验证结果（`results/`）与语料分析报告（`reports/`），遵循只追加、不原地篡改原则；解耦前完整代码基线保留在 `v0.1.0` 标签。
   - `data/` 目录仅用于本地临时运行产物，保持 `.gitignore` 忽略，不提交远端。
   - GitHub Release 仅附带经验证的运行结果归档包与由 `scripts/generate_release_charts.py` 基于真实 JSON 生成的可视化图表。
 - **数据指纹与代码演进边界**：
   - 冻结的实验输入、候选包版本及带指纹的归档证据不可原地修改；修改候选包须新增版本。
-  - 审计与复核严格校验输入数据 SHA-256 指纹与 Lean 内核等价性（如 `maam.common.data_fingerprints_match`），不得新增阻塞代码迭代的运行期脚本自哈希硬锁；工具版本号与源码哈希仅作溯源记录。
+  - 审计与复核严格校验输入数据 SHA-256 指纹与内核等价性（如 `maam.common.data_fingerprints_match`），不得新增阻塞代码迭代的运行期脚本自哈希硬锁；工具版本号与源码哈希仅作溯源记录。
   - `skills/evaluate-theory-package/SKILL.md` 受既有迁移协议指纹校验，修改前须明确确认。
-- **实验记录完整性与计量诚实性**：
-  - 完整保留失败与中断尝试；候选理论包与共享辅助模块按整包计费一次；未知的生成用量、模型修订版与成本保持未知（`null`），严禁记为零，不得宣称已找到全局最短证明。
 - **文档规范与验证要求**：
   - 核心文档按中英文分文件维护（英文 `*.md`，简体中文 `*.zh-CN.md`），并在文件顶部互相链接；历史实验文档保留归档，不随意改动。
   - 文档与汇报中明确区分已实现的控制、已观测到的证据与未完成的研究目标；修改代码后必须运行相关单元测试与结果核验脚本并确认通过；发布图表前须检查视觉排版无重叠与裁切。

@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from maam import lean_sandbox as _sandbox
+from maam.backends.lean import sandbox as _sandbox
 
 
 def _default_sysroot():
@@ -21,7 +21,7 @@ def _default_sysroot():
 
 
 SYSROOT = _default_sysroot()
-CHECKER = ROOT / "maam" / "KernelAudit.lean"
+CHECKER = ROOT / "maam" / "backends" / "lean" / "KernelAudit.lean"
 BWRAP = _sandbox.BWRAP
 
 

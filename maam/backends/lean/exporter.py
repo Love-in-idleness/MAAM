@@ -8,7 +8,8 @@ import shutil
 import subprocess
 import tempfile
 
-from .corpus import Corpus, CorpusError
+from ...corpus import Corpus, CorpusError
+from .tokenizer import DAG_MEASUREMENT_BASIS, SYNTAX_MEASUREMENT_BASIS
 
 
 def export(
@@ -119,6 +120,11 @@ def export(
         except OSError:
             commit = None
         meta["project_commit"] = commit
+        meta["backend"] = "lean4"
+        meta["measurement_basis"] = (
+            SYNTAX_MEASUREMENT_BASIS if meta.get("length_basis") == "source_tokens" else DAG_MEASUREMENT_BASIS
+        )
+        meta["dag_measurement_basis"] = DAG_MEASUREMENT_BASIS
         meta["exporter_status"] = "export_completed_and_corpus_validated"
         lines[0] = json.dumps(meta, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         encoded = ("\n".join(lines) + "\n").encode("utf-8")
@@ -141,9 +147,11 @@ def export(
                 out_handle.write(encoded)
     return {
         "status": "exported",
+        "backend": "lean4",
         "format": "jsonl",
         "output": str(output_path),
         "nodes": len(corpus.nodes),
         "scope": meta.get("scope"),
         "length_basis": corpus.length_basis,
+        "measurement_basis": meta["measurement_basis"],
     }

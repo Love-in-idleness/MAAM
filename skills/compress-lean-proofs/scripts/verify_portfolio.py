@@ -262,7 +262,10 @@ def verify_modules(
             audit=audit,
             diagnostics=parse_lean_diagnostics("\n".join(combined_compiler_output)),
             metrics={
-                "module_lean_syntax_tokens": payload_metrics["module_lean_syntax_tokens"],
+                "backend": "lean4",
+                "measurement_basis": "lean4-syntax-v1",
+                "dag_measurement_basis": "lean4-expr-alpha-dag-v1",
+                "module_syntax_tokens": payload_metrics["module_syntax_tokens"],
                 "header_tokens": payload_metrics["header_tokens"],
                 "alpha_kernel_dag_nodes": sum(per_mod_nodes.values()),
                 "kernel_code_tokens": sum(per_mod_code_tokens.values()),
@@ -278,7 +281,7 @@ def verify_modules(
                 "compile_seconds": round(sum(c["seconds"] for c in commands if c["stage"].startswith("compile:")), 6),
                 "by_module": {
                     m: {
-                        "module_lean_syntax_tokens": by_mod_syntax.get(m, {}).get("module_lean_syntax_tokens", 0),
+                        "module_syntax_tokens": by_mod_syntax.get(m, {}).get("module_syntax_tokens", 0),
                         "header_tokens": by_mod_syntax.get(m, {}).get("header_tokens", 0),
                         "alpha_kernel_dag_nodes": per_mod_nodes.get(m, 0),
                         "kernel_code_tokens": per_mod_code_tokens.get(m, 0),
@@ -446,8 +449,10 @@ def check_modules(
             "commands": commands,
             "diagnostics": parse_lean_diagnostics("\n".join(combined_output)),
             "metrics": {
+                "backend": "lean4",
+                "measurement_basis": "lean4-syntax-v1",
                 "lines": total_lines,
-                "module_lean_syntax_tokens": payload["module_lean_syntax_tokens"],
+                "module_syntax_tokens": payload["module_syntax_tokens"],
                 "header_tokens": payload["header_tokens"],
                 "source_utf8_bytes": payload["source_utf8_bytes"],
                 "zlib_9_bytes": payload["zlib_9_bytes"],

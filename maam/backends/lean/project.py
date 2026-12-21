@@ -14,8 +14,8 @@ import re
 import subprocess
 import tomllib
 
-from .common import digest
-from .corpus import CorpusError
+from ...common import digest
+from ...corpus import CorpusError
 
 IGNORED_DIRS = frozenset({".git", ".lake", "build", ".elan", "__pycache__", "node_modules"})
 IMPORT_RE = re.compile(

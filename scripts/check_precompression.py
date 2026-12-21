@@ -12,7 +12,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from maam.common import KERNEL_AUDITOR as CHECKER, digest, save_new
+from maam.backends.lean import KERNEL_AUDITOR as CHECKER
+from maam.common import digest, save_new
 from maam.corpus import CorpusError
 from maam.precompression import compare_study, load_study
 

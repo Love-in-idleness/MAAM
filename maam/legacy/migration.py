@@ -14,8 +14,8 @@ import subprocess
 import tempfile
 import time
 
+from ..backends.lean import FOUNDATION_AXIOMS
 from ..common import (
-    CORE_AXIOMS,
     canonical,
     data_fingerprints_match,
     digest,
@@ -30,6 +30,8 @@ from ..common import (
 )
 from ..corpus import CorpusError
 from .theory import CHECKER
+
+CORE_AXIOMS = list(FOUNDATION_AXIOMS)
 
 
 def load_suite(path):

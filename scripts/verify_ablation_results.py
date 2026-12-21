@@ -6,7 +6,7 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
-from maam.ablation import analyse_variants, load_study
+from maam.legacy.ablation import analyse_variants, load_study
 from maam.common import data_fingerprints_match, digest, is_sha256_hex
 
 

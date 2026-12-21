@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "maam-interest"
-version = "0.2.0"
-description = "Auditable mathematical-interest metrics for formal propositions"
+version = "0.3.0"
+description = "Auditable mathematical-interest metrics and multi-backend proof accounting"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
@@ -19,7 +19,7 @@ reproduction = ["numpy==2.3.5", "scipy==1.17.0", "matplotlib==3.10.8"]
 maam = "maam.cli:main"
 
 [tool.setuptools]
-packages = ["maam", "maam.legacy"]
+packages = ["maam", "maam.backends", "maam.backends.lean", "maam.backends.antt", "maam.legacy"]
 
 [tool.setuptools.package-data]
-maam = ["Export.lean", "KernelAudit.lean", "MAAMSyntax.lean"]
+"maam.backends.lean" = ["Export.lean", "KernelAudit.lean", "MAAMSyntax.lean"]

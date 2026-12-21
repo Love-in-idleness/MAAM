@@ -24,7 +24,7 @@ import tree_shake
 import unroll_workbench
 import verify_portfolio
 from maam.precompression import compare_study
-from maam.structural_cost import count_lean_module_tokens as maam_count_lean_module_tokens
+from maam.structural_cost import count_module_tokens as maam_count_module_tokens
 
 
 class SkillIsolationAndLayoutTests(unittest.TestCase):
@@ -294,11 +294,11 @@ class SharedExtractionAndHandoffTests(unittest.TestCase):
             # Pipeline 2 (MAAM read-only evaluator) consumes the exported study directly.
             report = compare_study(study_dir / "study.json")
             self.assertEqual(report["status"], "measured_source_portfolios")
-            self.assertEqual(report["primary_metric"], "module_lean_syntax_tokens")
-            tok = report["metrics"]["module_lean_syntax_tokens"]["optional_adoption"]["selected"]
+            self.assertEqual(report["primary_metric"], "module_syntax_tokens")
+            tok = report["metrics"]["module_syntax_tokens"]["optional_adoption"]["selected"]
             self.assertGreater(tok["historical"]["cost"], tok["prepared"]["cost"])
             self.assertGreater(
-                report["metrics"]["module_lean_syntax_tokens"]["optional_adoption"]["attribution"]["old_tool_preparation_saving"],
+                report["metrics"]["module_syntax_tokens"]["optional_adoption"]["attribution"]["old_tool_preparation_saving"],
                 0,
             )
 
@@ -828,7 +828,7 @@ class SharedExtractionAndHandoffTests(unittest.TestCase):
         )
         self.assertEqual(
             _common.count_lean_module_tokens(rich_src),
-            maam_count_lean_module_tokens(rich_src),
+            maam_count_module_tokens(rich_src),
         )
 
         base_src = (
@@ -886,11 +886,11 @@ class SharedExtractionAndHandoffTests(unittest.TestCase):
 
         b = results["base"]
         for eq_label in ("alpha", "comment"):
-            self.assertEqual(results[eq_label]["module_lean_syntax_tokens"], b["module_lean_syntax_tokens"])
+            self.assertEqual(results[eq_label]["module_syntax_tokens"], b["module_syntax_tokens"])
             self.assertEqual(results[eq_label]["kernel_code_tokens"], b["kernel_code_tokens"])
             self.assertEqual(results[eq_label]["alpha_kernel_dag_nodes"], b["alpha_kernel_dag_nodes"])
             self.assertEqual(results[eq_label]["expr_nodes"], b["expr_nodes"])
-        self.assertGreaterEqual(results["notation"]["module_lean_syntax_tokens"], b["module_lean_syntax_tokens"])
+        self.assertGreaterEqual(results["notation"]["module_syntax_tokens"], b["module_syntax_tokens"])
 
         with tempfile.TemporaryDirectory() as td:
             proj = Path(td)

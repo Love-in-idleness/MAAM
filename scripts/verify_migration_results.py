@@ -7,7 +7,7 @@ import sys
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from maam.common import data_fingerprints_match, digest, is_sha256_hex
-from maam.migration import load_suite
+from maam.legacy.migration import load_suite
 
 
 def read(path):

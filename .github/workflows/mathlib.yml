@@ -3,7 +3,7 @@ on:
   push:
     branches: [research/monoid-reproduction]
     paths:
-      - 'maam/Export.lean'
+      - 'maam/backends/lean/Export.lean'
       - 'scripts/analyze_mathlib.py'
       - 'scripts/paper_config.json'
       - 'scripts/build_paper_exporter.sh'
