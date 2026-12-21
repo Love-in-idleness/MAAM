@@ -26,6 +26,7 @@ from ...backend import ModuleTokenCounts
 
 SYNTAX_MEASUREMENT_BASIS = "antt-syntax-v1"
 DAG_MEASUREMENT_BASIS = "antt-stored-items-2-dag-v1"
+COMPUTE_MEASUREMENT_BASIS = "antt-steps-v1"
 FOUNDATION_AXIOMS = ("Prim.Axiom.lem", "Prim.Axiom.ac")
 
 DELIMITERS = frozenset({"(", ")", "{", "}", "⦃", "⦄", ".", ";", ",", "@"})

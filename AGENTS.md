@@ -6,8 +6,8 @@
   - 数学与评估核心（`common`、`corpus`、`calculator`、`backend`、`structural_cost`、`precompression`、`macro_mining`、`accounting`）不得直接导入具体证明助手实现（如 `maam.backends.lean` 或 `maam.backends.antt`），仅通过 `maam.backends.registry` 与分层协议（`SourceAnalysisBackend`、`KernelExportBackend`、`CohortReuseBackend`）调度；各后端之间（如 `antt` 与 `lean`）及全部现代评估层对 `maam/legacy/` 保持零反向导入。
   - 禁止将证明改写器、单一厂商 LLM API/计费包装或一次性试跑控制器重新耦合回 `maam/` 核心包；禁止在无下游需求时保留顶层兼容别名或双键名冗余。
 - **口径隔离、构建溯源与计量诚实性**：
-  - 统一使用语言无关指标名 `module_syntax_tokens`、`alpha_kernel_dag_nodes` 与后端自有 `foundation_axioms`，每份结构账本必须附带显式 `measurement_basis`（如 `lean4-syntax-v1`、`antt-syntax-v1`、`lean4-expr-alpha-dag-v1`、`antt-stored-items-2-dag-v1`）与 `kernel_build`，严禁跨后端或跨内核构建静默比较指标。
-  - 无原生 `Prop` 区分的后端（如 AnTT）使用三值 `proposition: true | false | null` 与显式目标声明，不得隐式伪造定理类型；AnTT 仅接受本次运行新鲜调用官方 `antt`（`--no-cache`）与 `antt-export` 产生的导出文件，不引入自定义 Rust 查询工具。
+  - 统一使用语言无关指标名 `module_syntax_tokens`、`alpha_kernel_dag_nodes`、`kernel_steps` 与后端自有 `foundation_axioms`，每份结构账本必须附带显式 `measurement_basis`（如 `lean4-syntax-v1`、`antt-syntax-v1`、`lean4-expr-alpha-dag-v1`、`antt-stored-items-2-dag-v1`、`antt-steps-v1`）、`kernel_build` 与 `native_extensions`，严禁跨后端、跨内核构建或跨原生 TCB 扩展静默比较指标；仅对确定性 `kernel_steps` 启用 `(L, T_kernel)` 双账本帕累托比较，前端 `elaboration_steps` 独立作诊断，不为 Lean 4 伪造内核步数拆分。
+  - 无原生 `Prop` 区分的后端（如 AnTT）使用三值 `proposition: true | false | null` 与基于内核封装/展开边界（`is_sealed` + `CofSym`）的角色判定，不得隐式伪造定理类型；AnTT 仅接受本次运行新鲜调用官方 `antt`（`--no-cache`）与 `antt-export` 产生的导出文件，不引入自定义 Rust 查询工具。
   - 完整保留失败与中断尝试；候选理论包与共享辅助模块按整包计费一次；未知或核验未通过的指标（如含洞模块的 `alpha_kernel_dag_nodes`）保持 `null`，严禁记为零，不得宣称已找到全局最短证明。
 - **分支分层、证据归档与 Release 策略**：
   - `main` 分支仅保留工程源码、独立 Skills、核心文档及 CI 必需的最小活跃夹具（`examples/`、活跃 `experiments/*` 套件、小型官方向量夹具 `tests/fixtures/` 与确定性回归基线），不得向 `main` 提交大体积原始实验日志、临时构建产物或重型历史证据包。

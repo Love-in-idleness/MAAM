@@ -162,8 +162,13 @@ class Lean4Backend:
             "kernel_build": raw_audit.get("kernel_build"),
             "measurement_basis": SYNTAX_MEASUREMENT_BASIS,
             "dag_measurement_basis": DAG_MEASUREMENT_BASIS,
+            "compute_measurement_basis": None,
+            "compute_deterministic": False,
+            "native_extensions": [],
             "module_syntax_tokens": total_syntax,
             "alpha_kernel_dag_nodes": total_dag if len(mod_dag) >= len(scanned) else None,
+            "kernel_steps": None,
+            "elaboration_steps": None,
             "axioms": {
                 "foundation_axioms": foundation,
                 "declared_assumptions": declared,
@@ -188,7 +193,13 @@ class Lean4Backend:
         paper: dict,
         **kwargs,
     ) -> dict:
-        return audit_paper_lean(loaded, paper, **kwargs)
+        return audit_paper_lean(
+            loaded,
+            paper,
+            lean=kwargs.get("lean"),
+            compile_in_temp=bool(kwargs.get("compile_in_temp", True)),
+            timeout=int(kwargs.get("timeout", 180)),
+        )
 
     def static_axiom_summary(
         self,
@@ -203,7 +214,9 @@ class Lean4Backend:
         verify_kernel: bool,
         kernel_audits: dict[str, dict],
         per_paper_reports: list[dict],
+        package_kernel_audit: dict | None = None,
     ) -> dict:
+        del package_kernel_audit
         return aggregate_axiom_ledger(
             verify_kernel=verify_kernel,
             kernel_audits=kernel_audits,

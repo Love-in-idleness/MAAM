@@ -122,8 +122,8 @@ def parser():
     p.add_argument("--step-limit", type=int, help="AnTT: optional kernel step limit")
     p.add_argument("--timeout", type=int, default=300)
     p.add_argument("--output", help="write the audit report to a new file")
-    p = commands.add_parser("external-discover", help="discover a cross-paper reuse cohort across external Lean 4 / Lake repos")
-    p.add_argument("--package-root", required=True, help="shared theory library root (e.g., PaperLib)")
+    p = commands.add_parser("external-discover", help="discover a cross-paper reuse cohort across external Lean 4 / Lake or AnTT repos")
+    p.add_argument("--package-root", required=True, help="shared theory library root (e.g., PaperLib or AnTT std)")
     p.add_argument("--papers-root", action="append", required=True, help="paper project or period repository root (repeatable)")
     p.add_argument("--study-id", default="external-cross-paper-reuse")
     p.add_argument("--package-prefix", action="append", default=[], help="shared package module prefix (repeatable)")
@@ -144,8 +144,11 @@ def parser():
     p.add_argument("--include-non-reusing", action="store_true")
     p.add_argument("--verify-kernel", action="store_true", help="run kernel DAG dependency and stratified axiom audit")
     p.add_argument("--legacy-byte-metrics", action="store_true", help="also emit legacy zlib-9/bzip2-9 byte compression metrics")
-    p.add_argument("--lean", help="explicit Lean executable path (defaults to each project's lean-toolchain)")
-    p.add_argument("--no-compile-in-temp", action="store_true", help="expect prebuilt .olean files instead of compiling in a temp dir")
+    p.add_argument("--lean", help="Lean 4: explicit Lean executable path (defaults to each project's lean-toolchain)")
+    p.add_argument("--no-compile-in-temp", action="store_true", help="Lean 4: expect prebuilt .olean files instead of compiling in a temp dir")
+    p.add_argument("--antt-bin", help="AnTT: path to antt executable")
+    p.add_argument("--antt-export-bin", help="AnTT: path to antt-export executable")
+    p.add_argument("--step-limit", type=int, help="AnTT: optional kernel step limit")
     p.add_argument("--timeout", type=int, default=180)
     p.add_argument("--output", help="write the report to a new file")
     p = commands.add_parser("palomar-inspect", help="inspect a Palomar/comparator repository and emit a MAAM cohort paper entry")
@@ -391,6 +394,9 @@ def main(argv=None):
                     verify_kernel=args.verify_kernel,
                     lean=args.lean,
                     compile_in_temp=not args.no_compile_in_temp,
+                    antt_bin=args.antt_bin,
+                    antt_export_bin=args.antt_export_bin,
+                    step_limit=args.step_limit,
                     timeout=args.timeout,
                     include_legacy_bytes=args.legacy_byte_metrics,
                 )

@@ -153,3 +153,43 @@ def scan_antt_library_modules(project_path: str | Path, *, include_source_bytes:
                 queue.append((f"{mod_name}.{child}", child_file))
 
     return dict(sorted(modules.items()))
+
+
+_SKIP_DISCOVERY_DIRS = frozenset({
+    ".git", ".lake", "_build", "target", "node_modules", "__pycache__", ".venv", "venv",
+})
+
+
+def discover_antt_projects(search_root: str | Path) -> list[Path]:
+    """Discover AnTT project roots (`antt-project.json` + `<src>/Lib.antt`) under `search_root`."""
+    root = Path(search_root).resolve()
+    if not root.is_dir():
+        raise CorpusError(f"AnTT search root does not exist: {root}")
+    found: list[Path] = []
+    queue: deque[Path] = deque([root])
+    while queue:
+        cur = queue.popleft()
+        skip_src: Path | None = None
+        cfg = cur / "antt-project.json"
+        if cfg.is_file():
+            try:
+                proj = read_antt_project(cfg)
+                src_dir = Path(proj["src_dir"])
+                if (src_dir / "Lib.antt").is_file():
+                    found.append(cur)
+                    skip_src = src_dir
+            except CorpusError:
+                pass
+        try:
+            children = sorted(cur.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for child in children:
+            if not child.is_dir() or child.is_symlink():
+                continue
+            if child.name.startswith(".") or child.name in _SKIP_DISCOVERY_DIRS:
+                continue
+            if skip_src is not None and child.resolve() == skip_src:
+                continue
+            queue.append(child)
+    return sorted(dict.fromkeys(found))

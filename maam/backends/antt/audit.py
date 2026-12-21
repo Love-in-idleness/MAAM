@@ -28,7 +28,12 @@ from .export_reader import (
     source_declaration_owner,
 )
 from .project import read_antt_project, scan_antt_library_modules
-from .tokenizer import DAG_MEASUREMENT_BASIS, FOUNDATION_AXIOMS, SYNTAX_MEASUREMENT_BASIS
+from .tokenizer import (
+    COMPUTE_MEASUREMENT_BASIS,
+    DAG_MEASUREMENT_BASIS,
+    FOUNDATION_AXIOMS,
+    SYNTAX_MEASUREMENT_BASIS,
+)
 
 _DEFAULT_LOCAL_ANTT_RELEASE = Path.home() / "Source" / "rattle" / "antt" / "target" / "release"
 
@@ -615,9 +620,65 @@ def audit_project_antt(
     else:
         verdict = "verified_clean"
 
+    # Extract deterministic per-module kernel & elaboration steps ONLY when `antt report --no-cache`
+    # fully admitted the project and elaborated every own module freshly with zero cached declarations.
+    report_by_mod: dict[str, dict] = {
+        mr["name"]: mr
+        for mr in mod_reports
+        if isinstance(mr, dict) and isinstance(mr.get("name"), str)
+    }
+    own_steps_map: dict[str, dict[str, int | None]] = {}
+    steps_fresh_and_complete = bool(admitted_full and own_mod_names)
+    if steps_fresh_and_complete:
+        # Reject compute-step determinism if ANY module in the run reused cached declarations.
+        if any(
+            isinstance(mr, dict) and mr.get("reused_declarations") not in {0, None}
+            for mr in mod_reports
+        ):
+            steps_fresh_and_complete = False
+    if steps_fresh_and_complete:
+        for mod_name in sorted(own_mod_names):
+            mr = report_by_mod.get(mod_name)
+            if mr is None:
+                steps_fresh_and_complete = False
+                break
+            if mr.get("reused_declarations") != 0 or mr.get("elaborated_this_run") is not True:
+                steps_fresh_and_complete = False
+                break
+            steps_obj = mr.get("steps")
+            if not isinstance(steps_obj, dict):
+                steps_fresh_and_complete = False
+                break
+            k_steps = steps_obj.get("kernel")
+            e_steps = steps_obj.get("elaboration")
+            if type(k_steps) is not int or type(e_steps) is not int or k_steps < 0 or e_steps < 0:
+                steps_fresh_and_complete = False
+                break
+            largest = steps_obj.get("largest_task") if isinstance(steps_obj.get("largest_task"), dict) else {}
+            lk = largest.get("kernel")
+            le = largest.get("elaboration")
+            own_steps_map[mod_name] = {
+                "kernel_steps": k_steps,
+                "elaboration_steps": e_steps,
+                "largest_task_kernel_steps": lk if type(lk) is int and lk >= 0 else None,
+                "largest_task_elaboration_steps": le if type(le) is int and le >= 0 else None,
+            }
+
+    total_kernel_steps = (
+        sum(own_steps_map[m]["kernel_steps"] for m in own_mod_names)  # type: ignore[misc]
+        if steps_fresh_and_complete
+        else None
+    )
+    total_elab_steps = (
+        sum(own_steps_map[m]["elaboration_steps"] for m in own_mod_names)  # type: ignore[misc]
+        if steps_fresh_and_complete
+        else None
+    )
+
     total_syntax = sum(m["module_syntax_tokens"] for m in modules.values())
     by_module: dict[str, dict] = {}
     for mod_name, info in sorted(modules.items()):
+        step_row = own_steps_map.get(mod_name) if steps_fresh_and_complete else None
         row = {
             "module_syntax_tokens": info["module_syntax_tokens"],
             "header_tokens": info["header_tokens"],
@@ -627,6 +688,10 @@ def audit_project_antt(
             "raw_kernel_items_dag_nodes": None,
             "reaches_univalence_count": None,
             "unfolding_declarations_count": None,
+            "kernel_steps": step_row["kernel_steps"] if step_row is not None else None,
+            "elaboration_steps": step_row["elaboration_steps"] if step_row is not None else None,
+            "largest_task_kernel_steps": step_row["largest_task_kernel_steps"] if step_row is not None else None,
+            "largest_task_elaboration_steps": step_row["largest_task_elaboration_steps"] if step_row is not None else None,
         }
         if projected is not None and mod_name in projected["by_module_dag"]:
             dag_info = projected["by_module_dag"][mod_name]
@@ -639,6 +704,7 @@ def audit_project_antt(
             })
         by_module[mod_name] = row
 
+    sorted_native_exts = sorted(set(native_exts))
     return {
         "backend": "antt",
         "project": proj["root"],
@@ -652,6 +718,9 @@ def audit_project_antt(
         "kernel_build": kernel_build,
         "measurement_basis": SYNTAX_MEASUREMENT_BASIS,
         "dag_measurement_basis": DAG_MEASUREMENT_BASIS if projected is not None else None,
+        "compute_measurement_basis": COMPUTE_MEASUREMENT_BASIS if steps_fresh_and_complete else None,
+        "compute_deterministic": steps_fresh_and_complete,
+        "native_extensions": sorted_native_exts,
         "module_syntax_tokens": total_syntax,
         "alpha_kernel_dag_nodes": (
             projected["summary"]["total_alpha_kernel_dag_nodes"] if projected is not None else None
@@ -662,11 +731,13 @@ def audit_project_antt(
         "raw_kernel_items_dag_nodes": (
             projected["summary"]["total_raw_kernel_items_dag_nodes"] if projected is not None else None
         ),
+        "kernel_steps": total_kernel_steps,
+        "elaboration_steps": total_elab_steps,
         "axioms": {
             "foundation_axioms": foundation_set,
             "declared_assumptions": declared_set,
             "untracked_or_incomplete": sorted(set(untracked)),
-            "native_extensions": sorted(set(native_exts)),
+            "native_extensions": sorted_native_exts,
         },
         "univalence_telemetry": (
             {

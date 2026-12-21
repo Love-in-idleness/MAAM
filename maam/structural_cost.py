@@ -12,7 +12,7 @@ Primary ledgers:
 """
 from __future__ import annotations
 
-from .backend import assert_compatible_measurements
+from .backend import assert_compatible_measurements, pareto_compare_static_kernel
 from .backends.registry import get_backend
 from .common import canonical, digest
 from .compression import measure_sources as measure_legacy_bytes
@@ -32,6 +32,11 @@ def measure_structural_sources(
     include_legacy_bytes: bool = False,
     kernel_dag_by_module: dict[str, int] | None = None,
     kernel_tokens_by_module: dict[str, int] | None = None,
+    kernel_steps_by_module: dict[str, int] | None = None,
+    elaboration_steps_by_module: dict[str, int] | None = None,
+    compute_measurement_basis: str | None = None,
+    compute_deterministic: bool = False,
+    native_extensions: list[str] | tuple[str, ...] | None = None,
     kernel_build: str | None = None,
 ) -> dict:
     """Measure module-level structural cost over a set of UTF-8 source modules.
@@ -49,6 +54,8 @@ def measure_structural_sources(
     total_utf8 = 0
     kernel_dag_total: int | None = 0 if kernel_dag_by_module is not None else None
     kernel_tok_total: int | None = 0 if kernel_tokens_by_module is not None else None
+    kernel_steps_total: int | None = 0 if kernel_steps_by_module is not None else None
+    elab_steps_total: int | None = 0 if elaboration_steps_by_module is not None else None
 
     for name in sorted(sources):
         raw = sources[name]
@@ -65,19 +72,37 @@ def measure_structural_sources(
             "utf8_bytes": len(raw),
         }
         if kernel_dag_by_module is not None:
-            if name in kernel_dag_by_module:
-                row["alpha_kernel_dag_nodes"] = kernel_dag_by_module[name]
+            val = kernel_dag_by_module.get(name)
+            if type(val) is int:
+                row["alpha_kernel_dag_nodes"] = val
                 if kernel_dag_total is not None:
-                    kernel_dag_total += kernel_dag_by_module[name]
+                    kernel_dag_total += val
             else:
                 kernel_dag_total = None
         if kernel_tokens_by_module is not None:
-            if name in kernel_tokens_by_module:
-                row["kernel_parsed_code_tokens"] = kernel_tokens_by_module[name]
+            val = kernel_tokens_by_module.get(name)
+            if type(val) is int:
+                row["kernel_parsed_code_tokens"] = val
                 if kernel_tok_total is not None:
-                    kernel_tok_total += kernel_tokens_by_module[name]
+                    kernel_tok_total += val
             else:
                 kernel_tok_total = None
+        if kernel_steps_by_module is not None:
+            val = kernel_steps_by_module.get(name)
+            if type(val) is int:
+                row["kernel_steps"] = val
+                if kernel_steps_total is not None:
+                    kernel_steps_total += val
+            else:
+                kernel_steps_total = None
+        if elaboration_steps_by_module is not None:
+            val = elaboration_steps_by_module.get(name)
+            if type(val) is int:
+                row["elaboration_steps"] = val
+                if elab_steps_total is not None:
+                    elab_steps_total += val
+            else:
+                elab_steps_total = None
         per_module[name] = row
         total_code_tokens += counts.module_syntax_tokens
         total_header_tokens += counts.header_tokens
@@ -98,11 +123,20 @@ def measure_structural_sources(
     }
     if kernel_build is not None:
         result["kernel_build"] = kernel_build
+    if native_extensions is not None:
+        result["native_extensions"] = sorted(set(native_extensions))
     if kernel_dag_total is not None:
         result["dag_measurement_basis"] = impl.dag_measurement_basis
         result["alpha_kernel_dag_nodes"] = kernel_dag_total
     if kernel_tok_total is not None:
         result["kernel_parsed_code_tokens"] = kernel_tok_total
+    if kernel_steps_total is not None:
+        result["kernel_steps"] = kernel_steps_total
+        result["compute_deterministic"] = bool(compute_deterministic)
+        if compute_measurement_basis is not None:
+            result["compute_measurement_basis"] = compute_measurement_basis
+    if elab_steps_total is not None:
+        result["elaboration_steps"] = elab_steps_total
     if include_legacy_bytes:
         legacy = measure_legacy_bytes(sources)
         result["legacy_byte_metrics"] = {
@@ -119,4 +153,5 @@ __all__ = [
     "assert_compatible_measurements",
     "count_module_tokens",
     "measure_structural_sources",
+    "pareto_compare_static_kernel",
 ]

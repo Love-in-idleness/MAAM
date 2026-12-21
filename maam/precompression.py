@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import __version__
 from .attribution import portfolio_attribution
-from .backend import assert_compatible_measurements
+from .backend import assert_compatible_measurements, pareto_compare_static_kernel
 from .backends.registry import get_backend
 from .common import digest, inside, names, nonempty_string, read_object
 from .compression import measure_sources_flat as measure_sources
@@ -123,6 +123,11 @@ def _flat_route_measure(
     backend: str,
     include_legacy_bytes: bool,
     kernel_dag_by_module: dict[str, int] | None,
+    kernel_steps_by_module: dict[str, int] | None = None,
+    elaboration_steps_by_module: dict[str, int] | None = None,
+    compute_measurement_basis: str | None = None,
+    compute_deterministic: bool = False,
+    native_extensions: list[str] | tuple[str, ...] | None = None,
     kernel_build: str | None = None,
 ) -> dict:
     measured = measure_structural_sources(
@@ -130,6 +135,11 @@ def _flat_route_measure(
         backend=backend,
         include_legacy_bytes=include_legacy_bytes,
         kernel_dag_by_module=kernel_dag_by_module,
+        kernel_steps_by_module=kernel_steps_by_module,
+        elaboration_steps_by_module=elaboration_steps_by_module,
+        compute_measurement_basis=compute_measurement_basis,
+        compute_deterministic=compute_deterministic,
+        native_extensions=native_extensions,
         kernel_build=kernel_build,
     )
     row = {
@@ -144,9 +154,18 @@ def _flat_route_measure(
     }
     if "kernel_build" in measured:
         row["kernel_build"] = measured["kernel_build"]
+    if "native_extensions" in measured:
+        row["native_extensions"] = measured["native_extensions"]
     if "alpha_kernel_dag_nodes" in measured:
         row["dag_measurement_basis"] = measured["dag_measurement_basis"]
         row["alpha_kernel_dag_nodes"] = measured["alpha_kernel_dag_nodes"]
+    if "kernel_steps" in measured:
+        row["kernel_steps"] = measured["kernel_steps"]
+        row["compute_deterministic"] = measured["compute_deterministic"]
+        if "compute_measurement_basis" in measured:
+            row["compute_measurement_basis"] = measured["compute_measurement_basis"]
+    if "elaboration_steps" in measured:
+        row["elaboration_steps"] = measured["elaboration_steps"]
     if include_legacy_bytes and "legacy_byte_metrics" in measured:
         leg = measured["legacy_byte_metrics"]
         row["serialized_utf8_bytes"] = leg["serialized_utf8_bytes"]
@@ -162,6 +181,12 @@ def compare_study(
     backend: str | None = None,
     include_legacy_bytes: bool = False,
     kernel_dag_by_module: dict[str, int] | None = None,
+    kernel_steps_by_module: dict[str, int] | None = None,
+    elaboration_steps_by_module: dict[str, int] | None = None,
+    compute_measurement_basis: str | None = None,
+    compute_deterministic: bool = False,
+    native_extensions: list[str] | tuple[str, ...] | None = None,
+    route_native_extensions: dict[str, list[str] | tuple[str, ...]] | None = None,
     kernel_build: str | None = None,
 ) -> dict:
     frozen = load_study(path)
@@ -176,6 +201,11 @@ def compare_study(
         # rediscovery. A trimmed independently constructed package has its own ID.
         if modules & package:
             modules |= package
+        r_natives = (
+            route_native_extensions[route["id"]]
+            if route_native_extensions and route["id"] in route_native_extensions
+            else native_extensions
+        )
         measures = {}
         for mode, charged in (
             ("complete", modules),
@@ -187,6 +217,11 @@ def compare_study(
                 backend=resolved_backend,
                 include_legacy_bytes=include_legacy_bytes,
                 kernel_dag_by_module=kernel_dag_by_module,
+                kernel_steps_by_module=kernel_steps_by_module,
+                elaboration_steps_by_module=elaboration_steps_by_module,
+                compute_measurement_basis=compute_measurement_basis,
+                compute_deterministic=compute_deterministic,
+                native_extensions=r_natives,
                 kernel_build=kernel_build,
             )
         measured.append({"id": route["id"], "stage": route["stage"], "costs": measures})
@@ -218,9 +253,17 @@ def compare_study(
         for r in measured
         for mode in ("complete", "mandatory", "installed")
     )
+    has_det_kernel_steps = all(
+        r["costs"][mode].get("compute_deterministic") is True
+        and type(r["costs"][mode].get("kernel_steps")) is int
+        for r in measured
+        for mode in ("complete", "mandatory", "installed")
+    )
     active_metrics = list(PRIMARY_METRICS)
     if has_dag:
         active_metrics.append("alpha_kernel_dag_nodes")
+    if has_det_kernel_steps:
+        active_metrics.append("kernel_steps")
     if include_legacy_bytes:
         active_metrics.extend(LEGACY_METRICS)
 
@@ -248,15 +291,45 @@ def compare_study(
                 "background": "candidate already installed and paid for outside this decision",
             },
         }
+
+    by_id = {r["id"]: r for r in measured}
+    ctrl_opt_id = metrics["module_syntax_tokens"]["optional_adoption"]["selected"]["control"]["route_id"]
+    treat_opt_id = metrics["module_syntax_tokens"]["optional_adoption"]["selected"]["treatment"]["route_id"]
+    treat_mand_id = metrics["module_syntax_tokens"]["mandatory_adoption"]["selected"]["route_id"]
+    pareto_vs_control = {
+        "optional_adoption": pareto_compare_static_kernel(
+            by_id[ctrl_opt_id]["costs"]["complete"],
+            by_id[treat_opt_id]["costs"]["complete"],
+            primary_static_key="module_syntax_tokens",
+            context=f"precompression:{data['study_id']}:optional",
+        ),
+        "mandatory_adoption": pareto_compare_static_kernel(
+            by_id[ctrl_opt_id]["costs"]["complete"],
+            by_id[treat_mand_id]["costs"]["mandatory"],
+            primary_static_key="module_syntax_tokens",
+            context=f"precompression:{data['study_id']}:mandatory",
+        ),
+    }
+
+    effective_natives = (
+        measured[0]["costs"]["complete"].get("native_extensions", [])
+        if measured
+        else (sorted(set(native_extensions)) if native_extensions is not None else [])
+    )
     return {
         "schema_version": 3,
         "status": "measured_source_portfolios",
         "backend": resolved_backend,
         "measurement_basis": impl.syntax_measurement_basis,
         "dag_measurement_basis": impl.dag_measurement_basis if has_dag else None,
+        "compute_measurement_basis": compute_measurement_basis if has_det_kernel_steps else None,
+        "compute_deterministic": has_det_kernel_steps,
+        "native_extensions": effective_natives,
         "kernel_build": kernel_build,
         "primary_metric": "module_syntax_tokens",
         "secondary_structural_metrics": ["alpha_kernel_dag_nodes"] if has_dag else [],
+        "secondary_compute_metrics": ["kernel_steps"] if has_det_kernel_steps else [],
+        "pareto_vs_control": pareto_vs_control,
         "legacy_byte_metrics_included": bool(include_legacy_bytes),
         "study_id": data["study_id"],
         "candidate": data["candidate"],

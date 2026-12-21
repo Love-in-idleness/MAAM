@@ -10,7 +10,7 @@ MAAM 的数学核心（`T0`/`I0`/`I1`、PageRank、整包计费、摊销曲线�
 
 1. 带成本的依赖图（`CorpusIR`）及三值命题角色 `proposition: true | false | null`；
 2. 结构化内核/静态审计结论（`AuditIR`）；
-3. 显式 `measurement_basis`（如 `lean4-syntax-v1`、`antt-syntax-v1`、`lean4-expr-alpha-dag-v1`、`antt-stored-items-2-dag-v1`）与 `kernel_build` 标识。不同口径或不同内核构建之间的指标比较一律直接拒收，绝不静默混算。
+3. 显式 `measurement_basis`（如 `lean4-syntax-v1`、`antt-syntax-v1`、`lean4-expr-alpha-dag-v1`、`antt-stored-items-2-dag-v1`、`antt-steps-v1`）、`kernel_build` 与 `native_extensions` TCB 标识。不同口径、不同内核构建或不同原生扩展之间的指标比较一律直接拒收；确定性 `(L, T_kernel)` 双账本帕累托比较（`pareto_compare_static_kernel`）封堵内核归约步数走私，且绝不为 Lean 4 伪造内核步数拆分。
 
 ## 四管道总览
 
@@ -24,10 +24,10 @@ MAAM 的数学核心（`T0`/`I0`/`I1`、PageRank、整包计费、摊销曲线�
 ## `maam/` 内部三层无倒挂结构
 
 - **Layer 1 · 语言无关数学与 IR 核心**：[common.py](../maam/common.py)、[corpus.py](../maam/corpus.py)、[numeric.py](../maam/numeric.py)、[monoids.py](../maam/monoids.py)、[pagerank.py](../maam/pagerank.py)、[calculator.py](../maam/calculator.py)、[proofs.py](../maam/proofs.py)、[attribution.py](../maam/attribution.py)、[compression.py](../maam/compression.py)（opt-in 历史字节压缩）。对 Lean 与 AnTT 零直接导入、零语言关键词硬编码。
-- **Layer 2 · 多后端协议与结构评价层**：[backend.py](../maam/backend.py)（将后端拆分为 `SourceAnalysisBackend`、`KernelExportBackend`、`CohortReuseBackend` 三个组合小协议，并提供 `assert_compatible_measurements`）、[cohort.py](../maam/cohort.py)、[structural_cost.py](../maam/structural_cost.py)、[precompression.py](../maam/precompression.py)、[macro_mining.py](../maam/macro_mining.py)、[accounting.py](../maam/accounting.py)、[cli.py](../maam/cli.py) 与 [backends/registry.py](../maam/backends/registry.py)。
+- **Layer 2 · 多后端协议与结构评价层**：[backend.py](../maam/backend.py)（将后端拆分为 `SourceAnalysisBackend`、`KernelExportBackend`、`CohortReuseBackend` 三个组合小协议，并提供 `assert_compatible_measurements` 与 `pareto_compare_static_kernel`）、[cohort.py](../maam/cohort.py)、[structural_cost.py](../maam/structural_cost.py)、[precompression.py](../maam/precompression.py)、[macro_mining.py](../maam/macro_mining.py)（含基于封装-展开边界的宏挖掘与唯一边 `encapsulation_health`）、[accounting.py](../maam/accounting.py)（跨库队列复用与 `evaluate_algorithm_amortization`）、[cli.py](../maam/cli.py) 与 [backends/registry.py](../maam/backends/registry.py)。
 - **Layer 3 · 可插拔证明助手后端**：
   - **Lean 4 后端（[maam/backends/lean/](../maam/backends/lean/)）**：`backend.py`、`tokenizer.py`、`project.py`、`exporter.py`、`sandbox.py`、`discovery.py`、`audit.py`、`palomar.py` 与单文件 Lean 脚本 `MAAMSyntax.lean` / `Export.lean` / `KernelAudit.lean`（由 [scripts/sync_lean_shared.py](../scripts/sync_lean_shared.py) 强制校验同步）。
-  - **AnTT 后端（[maam/backends/antt/](../maam/backends/antt/)）**：`backend.py`、`tokenizer.py`、`project.py`、`export_reader.py`（纯 Python `"antt stored items 2"` 二进制解码器）、`exporter.py`、`audit.py`。对 `maam.backends.lean` 与 `maam.legacy` 零导入，且不引入任何自定义 Rust 工具。
+  - **AnTT 后端（[maam/backends/antt/](../maam/backends/antt/)）**：`backend.py`、`tokenizer.py`、`project.py`、`export_reader.py`（纯 Python `"antt stored items 2"` 二进制解码器）、`exporter.py`、`audit.py`、`discovery.py`（基于 `mounts` 的 `CohortReuseBackend`）。对 `maam.backends.lean` 与 `maam.legacy` 零导入，且不引入任何自定义 Rust 工具。
 - **隔离的历史命名空间（[maam/legacy/](../maam/legacy/)）**：仅集中保存 `theory.py`、`migration.py`、`baseline.py`、`reuse.py`、`ablation.py`、`index.py`，以支持历史 Lean 4.24 归档回放并保持受指纹保护的 `skills/evaluate-theory-package/SKILL.md` 完整；`maam/` 顶层不保留任何兼容别名垫片。
 
 ## 溯源与分支存储策略

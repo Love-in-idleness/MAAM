@@ -118,25 +118,52 @@ def partition_roles(corpus: Corpus, root_targets: list[str] | None = None) -> di
     root_set = set(roots)
 
     # 1. Statement-pinned closure: everything reachable from root_target signatures
-    #    (transitively through both signature and definition/type dependencies).
+    #    (transitively through signatures, transparent definitions/abbrevs, and any
+    #    sealed definition explicitly unfolded by the contract cone).
     pinned: set[str] = set()
+    unfolded_by_contract: set[str] = set()
+    body_expanded_pinned: set[str] = set()
     stack: list[str] = []
+
+    def _is_sealed_decl(node: Node) -> bool:
+        return isinstance(node.backend_telemetry, dict) and node.backend_telemetry.get("is_sealed") is True
+
     for r in roots:
-        for dep in corpus.nodes[r].signature:
+        r_node = corpus.nodes[r]
+        if r_node.unfolded_dependencies:
+            unfolded_by_contract.update(r_node.unfolded_dependencies)
+        for dep in r_node.signature:
             if dep not in root_set and dep not in pinned:
                 stack.append(dep)
     while stack:
         cur = stack.pop()
-        if cur in pinned or cur in root_set:
+        if cur in root_set:
             continue
-        pinned.add(cur)
         node = corpus.nodes[cur]
-        for dep in node.signature:
-            if dep not in pinned and dep not in root_set:
-                stack.append(dep)
-        # Definitions/inductives appearing in a target's type pin their definitional closure.
-        if not node.is_proposition and node.body:
-            for dep in node.body:
+        newly_pinned = cur not in pinned
+        if newly_pinned:
+            pinned.add(cur)
+            for dep in node.signature:
+                if dep not in pinned and dep not in root_set:
+                    stack.append(dep)
+            if node.unfolded_dependencies:
+                new_unfolded = set(node.unfolded_dependencies) - unfolded_by_contract
+                if new_unfolded:
+                    unfolded_by_contract.update(new_unfolded)
+                    # If an already-pinned sealed node just became unfolded by the contract, revisit it.
+                    for prev in sorted(new_unfolded & pinned):
+                        if prev not in body_expanded_pinned:
+                            stack.append(prev)
+        # Transparent definitions/abbrevs appearing in a target's type pin their definitional closure.
+        # Sealed declarations (AnTT) pin their body ONLY when explicitly unfolded by the contract cone.
+        should_expand_body = (
+            not node.is_proposition
+            and bool(node.body)
+            and (not _is_sealed_decl(node) or cur in unfolded_by_contract)
+        )
+        if should_expand_body and cur not in body_expanded_pinned:
+            body_expanded_pinned.add(cur)
+            for dep in node.body or {}:
                 if dep not in pinned and dep not in root_set:
                     stack.append(dep)
 
@@ -307,12 +334,18 @@ def _run_greedy_dissolution(
     order_mode: str,
 ) -> tuple[set[str], list[dict]]:
     """Iteratively dissolve non-positive-leverage eligible open theorems in a given order."""
-    # Working state on live proof bodies.
+    # Working state on live proof bodies with reverse caller index for O(degree) updates.
     body_costs = dict(body_costs_init)
     body_refs: dict[str, Counter[str]] = {
         n: Counter(corpus.nodes[n].body or {})
         for n in live_set
     }
+    rev_callers: dict[str, set[str]] = defaultdict(set)
+    for u, refs in body_refs.items():
+        for dep, cnt in refs.items():
+            if dep != u and cnt > 0:
+                rev_callers[dep].add(u)
+
     active = set(eligible_set)
     dissolved_log: list[dict] = []
 
@@ -321,7 +354,7 @@ def _run_greedy_dissolution(
     def caller_mults_of(v: str) -> dict[str, int]:
         return {
             u: body_refs[u][v]
-            for u in live_set
+            for u in rev_callers.get(v, ())
             if u != v and (u not in eligible_set or u in active) and body_refs[u].get(v, 0) > 0
         }
 
@@ -351,19 +384,24 @@ def _run_greedy_dissolution(
         v_refs = body_refs[v]
         v_body_cost = body_costs[v]
         v_sig_cost = sig_costs[v]
+        for dep in v_refs:
+            rev_callers[dep].discard(v)
         for u, mult in cm.items():
             del body_refs[u][v]
+            rev_callers[v].discard(u)
             if strat == "direct_body_inline":
                 body_costs[u] = max(0, body_costs[u] - mult + mult * v_body_cost)
                 for dep, dep_m in v_refs.items():
                     if dep != u:
                         body_refs[u][dep] += mult * dep_m
+                        rev_callers[dep].add(u)
             elif strat == "local_have_copy":
                 # Local `have h : S := b` adds S + b once in u, keeping call sites internal.
                 body_costs[u] = max(0, body_costs[u] + v_sig_cost + v_body_cost)
                 for dep, dep_m in v_refs.items():
                     if dep != u:
                         body_refs[u][dep] += dep_m
+                        rev_callers[dep].add(u)
         dissolved_log.append({
             "name": v,
             "delta_inline": delta,
@@ -537,6 +575,93 @@ def _propose_cohesive_packages(
     return proposals
 
 
+def _compute_encapsulation_health(corpus: Corpus, *, top_k: int = 30) -> dict:
+    """Measure sealed-definition abstraction retention across unique cross-declaration edges."""
+    user_nodes = [
+        n for n in corpus.nodes.values()
+        if n.kind != "primitive" and not n.compiler_internal
+    ]
+    has_sealing_telemetry = any(
+        isinstance(n.backend_telemetry, dict) and "is_sealed" in n.backend_telemetry
+        for n in user_nodes
+    )
+    if not has_sealing_telemetry:
+        return {
+            "available": False,
+            "reason": "corpus declarations do not carry backend sealing/unfolding telemetry",
+        }
+
+    sealed_targets: set[str] = set()
+    transparent_abbrev_targets: set[str] = set()
+    for n in user_nodes:
+        tel = n.backend_telemetry if isinstance(n.backend_telemetry, dict) else {}
+        if tel.get("is_sealed") is True:
+            sealed_targets.add(n.name)
+        elif tel.get("backend_kind") == "def:body" or (tel.get("is_sealed") is False and n.kind == "definition"):
+            transparent_abbrev_targets.add(n.name)
+
+    total_sealed_edges = 0
+    opaque_sealed_edges = 0
+    unfolded_sealed_edges = 0
+    transparent_abbrev_edges = 0
+    opaque_consumers_of: dict[str, set[str]] = defaultdict(set)
+    unfolded_consumers_of: dict[str, set[str]] = defaultdict(set)
+
+    for u_node in user_nodes:
+        u = u_node.name
+        direct_refs = set(corpus.edges[u]) - {u}
+        unfolded_refs = set(u_node.unfolded_dependencies or ()) - {u}
+        referenced_sealed = (direct_refs | unfolded_refs) & sealed_targets
+        unfolded_here = referenced_sealed & unfolded_refs
+        opaque_here = referenced_sealed - unfolded_here
+
+        total_sealed_edges += len(referenced_sealed)
+        opaque_sealed_edges += len(opaque_here)
+        unfolded_sealed_edges += len(unfolded_here)
+        transparent_abbrev_edges += len(direct_refs & transparent_abbrev_targets)
+
+        for target in opaque_here:
+            opaque_consumers_of[target].add(u)
+        for target in unfolded_here:
+            unfolded_consumers_of[target].add(u)
+
+    retention_ratio = (
+        round(opaque_sealed_edges / total_sealed_edges, 6)
+        if total_sealed_edges > 0
+        else None
+    )
+    leaked_rows = []
+    for target, u_consumers in unfolded_consumers_of.items():
+        o_count = len(opaque_consumers_of.get(target, ()))
+        u_count = len(u_consumers)
+        tot = o_count + u_count
+        leaked_rows.append({
+            "name": target,
+            "domain": corpus.nodes[target].domain,
+            "unfolded_consumer_count": u_count,
+            "opaque_consumer_count": o_count,
+            "total_consumer_count": tot,
+            "unfolding_leak_ratio": round(u_count / tot, 6) if tot else 0.0,
+        })
+    leaked_rows.sort(
+        key=lambda r: (-r["unfolded_consumer_count"], -r["unfolding_leak_ratio"], r["name"])
+    )
+
+    return {
+        "available": True,
+        "edge_counting_basis": "unique_cross_declaration_edges",
+        "sealed_target_declarations": len(sealed_targets),
+        "transparent_abbrev_declarations": len(transparent_abbrev_targets),
+        "total_sealed_edges": total_sealed_edges,
+        "opaque_sealed_edges": opaque_sealed_edges,
+        "unfolded_sealed_edges": unfolded_sealed_edges,
+        "transparent_abbrev_edges": transparent_abbrev_edges,
+        "sealed_encapsulation_retention_ratio": retention_ratio,
+        "sealed_targets_ever_unfolded": len(unfolded_consumers_of),
+        "top_unfolded_sealed_targets": leaked_rows[:top_k],
+    }
+
+
 def mine_macros(
     corpus_or_path: Corpus | str | Path,
     *,
@@ -571,11 +696,19 @@ def mine_macros(
         sig_costs[name] = s
         body_costs[name] = b
 
-    # Classify eligibility strictly per MAAM v2.1 §4.4.
+    # Track live consumers that explicitly unfold a sealed dependency (e.g. AnTT CofSym).
+    unfolded_by_live: dict[str, set[str]] = defaultdict(set)
+    for u in live:
+        for dep in corpus.nodes[u].unfolded_dependencies or ():
+            if dep != u:
+                unfolded_by_live[dep].add(u)
+
+    # Classify eligibility strictly per MAAM v2.1 §4.4 + v0.3.1 contract-encapsulation model.
     eligibility: dict[str, str] = {}
     implicit_tags_map: dict[str, list[str]] = {}
     eligible_open_theorems: set[str] = set()
     implicit_automation_pool: list[dict] = []
+    open_unfolded_helpers: list[dict] = []
 
     for name, node in corpus.nodes.items():
         if node.kind == "primitive":
@@ -604,14 +737,42 @@ def mine_macros(
                 "body_cost": body_costs[name],
             })
             continue
-        if not node.is_proposition:
-            eligibility[name] = "protected_non_theorem"
+        if node.is_proposition:
+            if name in sig_used_by_live:
+                eligibility[name] = "protected_signature_dependency"
+                continue
+            eligibility[name] = "eligible_open_theorem"
+            eligible_open_theorems.add(name)
             continue
-        if name in sig_used_by_live:
-            eligibility[name] = "protected_signature_dependency"
+
+        is_sealed = (
+            isinstance(node.backend_telemetry, dict)
+            and node.backend_telemetry.get("is_sealed") is True
+        )
+        if node.proposition is None and is_sealed and node.body is not None:
+            if name in sig_used_by_live:
+                eligibility[name] = "protected_signature_dependency"
+                continue
+            live_unfolders = sorted(unfolded_by_live.get(name, ()))
+            if live_unfolders:
+                eligibility[name] = "open_unfolded_helper"
+                open_unfolded_helpers.append({
+                    "name": name,
+                    "kind": node.kind,
+                    "domain": node.domain,
+                    "sig_cost": sig_costs[name],
+                    "body_cost": body_costs[name],
+                    "unfolded_by_live_count": len(live_unfolders),
+                    "unfolded_by_live_sample": live_unfolders[:10],
+                })
+                continue
+            eligibility[name] = "eligible_opaque_sealed"
+            eligible_open_theorems.add(name)
             continue
-        eligibility[name] = "eligible_open_theorem"
-        eligible_open_theorems.add(name)
+
+        eligibility[name] = "protected_non_theorem"
+
+    open_unfolded_helpers.sort(key=lambda r: (-r["unfolded_by_live_count"], r["name"]))
 
     # First-order one-step Delta_inline across all eligible open theorems.
     first_order_rows = []
@@ -664,7 +825,11 @@ def mine_macros(
         {
             **row_by_name[v],
             "in_all_order_consensus": v in consensus_kept,
-            "macro_class": "explicit_proof_macro",
+            "macro_class": (
+                "opaque_sealed_macro"
+                if eligibility.get(v) == "eligible_opaque_sealed"
+                else "explicit_proof_macro"
+            ),
         }
         for v in sorted(primary_kept)
     ]
@@ -764,6 +929,8 @@ def mine_macros(
     role_counts = Counter(roles[n.name] for n in user_nodes)
     eligibility_counts = Counter(eligibility.values())
 
+    encapsulation_health = _compute_encapsulation_health(corpus, top_k=top_k)
+
     return {
         "schema_version": 1,
         "status": "experimental_greedy_macro_mining",
@@ -778,6 +945,15 @@ def mine_macros(
             "dead": role_counts.get("dead", 0),
         },
         "eligibility_summary": dict(sorted(eligibility_counts.items())),
+        "encapsulation_health": encapsulation_health,
+        "open_unfolded_helpers": {
+            "count": len(open_unfolded_helpers),
+            "top_helpers": open_unfolded_helpers[:top_k],
+            "note": (
+                "Sealed non-signature-pinned helpers explicitly unfolded by downstream live bodies; "
+                "excluded from black-box proof-body Delta_inline dissolution due to computational coupling."
+            ),
+        },
         "candidate_macro_set": {
             "name": "greedy_candidate_macro_set_M_hat",
             "global_optimum_claimed": False,
