@@ -5,8 +5,11 @@ readily construct clean, compiling, zero-axiom theories that *look* original on
 the surface—yet mathematically reduce to classical textbook structures, collapse
 under closure, or stay shallow once terminology is stripped away.
 
-Every candidate theory produced in Stroke 1 MUST be audited against the five
-failure modes below before freezing flagships and entering Stroke 2.
+Every candidate theory produced in Stroke 1 MUST be audited against the six
+failure modes below before freezing flagships and entering Stroke 2. Before
+even starting Stroke 1 Lean coding, brainstorm 3–4 candidates and screen them
+against external literature and algebraic collapse so obvious overlaps are
+eliminated upfront.
 
 ---
 
@@ -123,3 +126,29 @@ Every run MUST record an honest, non-inflated novelty tier in `novelty-audit.md`
 - **`Tier 3 — Fertile New Organizing Framework`:** passes Tier 2 AND proves
   genuinely generative across unseen infinite/categorical realizations and
   cross-domain bridges in a double-blind fertility test.
+
+---
+
+## Trap 6: Hidden Primitive Reduction & Concealed Non-Constructivity
+
+**Real observed failure mode (Round 4 Adversarial Blind Review):**
+Even a genuinely deep, fertile Tier 2 framework (Directed Point-Free Gauge
+Geometry on frames/locales, scoring `3.30/5` with `96.3%` transitive blind
+reuse and four unpredicted blind-discovered theorems) had two subtle technical
+flaws exposed by an adversarial reviewer armed with live literature search:
+1. **Redundant classical primitive reduction:** The proposed directed generator
+   `ordNucleus x y := closedNucleus x ⊓ openNucleus (x ⊓ y)` was formally proved
+   equal in Lean 4 to the classical Simmons/Johnstone/Picado–Pultr locally
+   closed congruence generator `closedNucleus x ⊓ openNucleus y`.
+2. **Concealed transfinite/non-constructive reflection:** An operator framed as
+   a direct "covariant closure" secretly depended on Mathlib's non-constructive
+   `CompleteLattice.sSup` on nuclei rather than a constructive closed form.
+
+**Mandatory check:**
+- Test every core primitive for algebraic simplification against classical
+  generators in Lean 4 (`simp` / lattice identities / congruence generators).
+- Label every reliance on non-constructive complete-lattice `sSup`, `Choice`, or
+  transfinite reflection candidly in docstrings and `novelty-audit.md`.
+- Prefer concrete computable witnesses in `ModelsAndApplications.lean` over
+  black-box existence axioms in `ClassicalPriorArt.lean` whenever establishing
+  primary non-collapse separations.

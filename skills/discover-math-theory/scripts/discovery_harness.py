@@ -31,7 +31,7 @@ import tempfile
 import time
 
 SKILL_NAME = "discover-math-theory"
-SKILL_VERSION = "0.2.0"
+SKILL_VERSION = "0.2.1"
 ALLOWED_FOUNDATION_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 DECL_PAT = re.compile(
@@ -1037,7 +1037,8 @@ def strip_comments(text: str) -> str:
 
 def parse_decls(src: str, default_ns: str) -> list[dict]:
     ns_stack, out = [], []
-    for ln in strip_comments(src).splitlines():
+    lines = strip_comments(src).splitlines()
+    for idx, ln in enumerate(lines):
         s = ln.strip()
         m_ns = re.match(r"^namespace\\s+([A-Za-z_][A-Za-z0-9_.]*)", s)
         if m_ns: ns_stack.append(m_ns.group(1)); continue
@@ -1052,7 +1053,11 @@ def parse_decls(src: str, default_ns: str) -> list[dict]:
                 "full_name": f"{pref}.{m.group(2)}",
                 "short_name": m.group(2).split(".")[-1],
                 "is_private": bool(re.match(r"^(?:@\\[[^\\]]+\\]\\s*)*private\\b", ln)),
+                "line_start": idx,
             })
+    for i, d in enumerate(out):
+        end_idx = out[i + 1]["line_start"] if i + 1 < len(out) else len(lines)
+        d["text"] = "\\n".join(lines[d["line_start"]:end_idx])
     return out
 
 
@@ -1112,7 +1117,7 @@ def main() -> int:
         times = {}
         for fn in mods:
             t0 = time.perf_counter()
-            proc = subprocess.run([lean_exe, "-o", fn.replace(".lean", ".olean"), fn], cwd=tmp, env=env, capture_output=True, text=True, timeout=120)
+            proc = subprocess.run([lean_exe, "-o", fn.replace(".lean", ".olean"), fn], cwd=tmp, env=env, capture_output=True, text=True, timeout=240)
             times[fn] = round(time.perf_counter() - t0, 4)
             if proc.returncode != 0:
                 print(f"COMPILE ERROR in {fn}:\\n{proc.stdout}\\n{proc.stderr}", file=sys.stderr)
@@ -1123,7 +1128,7 @@ def main() -> int:
             return 1
         imports = "\\n".join(f"import {m.replace('.lean', '')}" for m in mods)
         (tmp / "_Ax.lean").write_text(imports + "\\n" + "\\n".join(f"#print axioms {n}" for n in names) + "\\n", encoding="utf-8")
-        proc = subprocess.run([lean_exe, "_Ax.lean"], cwd=tmp, env=env, capture_output=True, text=True, timeout=120)
+        proc = subprocess.run([lean_exe, "_Ax.lean"], cwd=tmp, env=env, capture_output=True, text=True, timeout=240)
         if proc.returncode != 0:
             print(f"AXIOM AUDIT FAILED:\\n{proc.stdout}\\n{proc.stderr}", file=sys.stderr)
             return 1
@@ -1150,13 +1155,38 @@ def main() -> int:
             print(f"FORBIDDEN AXIOMS: {bad}", file=sys.stderr)
             return 1
 
-    reused = sorted({d["name"] for d in theory_decls if len(d["short_name"]) >= 2 and re.search(rf"\\b{re.escape(d['short_name'])}\\b", strip_comments(ext_src))})
+    clean_ext = strip_comments(ext_src)
+    reused = sorted({d["name"] for d in theory_decls if len(d["short_name"]) >= 2 and re.search(rf"\\b{re.escape(d['short_name'])}\\b", clean_ext)})
+    by_full = {d["full_name"]: d for d in theory_decls}
+    deps_map = {}
+    for u in theory_decls:
+        u_deps = set()
+        u_txt = u.get("text", "")
+        for v in theory_decls:
+            if v["full_name"] == u["full_name"] or len(v["short_name"]) < 2:
+                continue
+            if re.search(rf"\\b{re.escape(v['short_name'])}\\b", u_txt):
+                u_deps.add(v["full_name"])
+        deps_map[u["full_name"]] = u_deps
+    reused_set = set(reused)
+    seen_full = {d["full_name"] for d in theory_decls if d["name"] in reused_set}
+    queue = list(seen_full)
+    while queue:
+        cur = queue.pop()
+        for nxt in deps_map.get(cur, ()):
+            if nxt not in seen_full:
+                seen_full.add(nxt)
+                queue.append(nxt)
+    reused_trans = sorted({by_full[fn]["name"] for fn in seen_full})
     print(json.dumps({
         "status": "verified",
-        "extension_tokens": len(TOKEN_PAT.findall(strip_comments(ext_src))),
+        "extension_tokens": len(TOKEN_PAT.findall(clean_ext)),
         "extension_theorems": sum(1 for d in ext_decls if d["kind"] in {"theorem", "lemma"}),
         "theory_decls_reused_directly": reused,
         "theory_decl_direct_reuse_count": len(reused),
+        "theory_decls_reused_transitively": reused_trans,
+        "theory_decl_transitive_reuse_count": len(reused_trans),
+        "theory_decl_transitive_reuse_ratio": round(len(reused_trans) / max(1, len(theory_decls)), 4),
         "theory_total_decls": len(theory_decls),
         "compile_seconds": times,
         "clean_axioms_checked": checked,
@@ -1249,7 +1279,7 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--prior-art-axioms", default=None, help="Optional path to prior-art-axioms.json allowlist")
     pf.add_argument("--output", required=True)
     pf.add_argument("--lean", default=None)
-    pf.add_argument("--timeout", type=int, default=90)
+    pf.add_argument("--timeout", type=int, default=180)
     pf.set_defaults(func=cmd_freeze_flagships)
 
     pa = sub.add_parser("audit", help="Verify workspace in diverge or flagship-locked converge mode")
@@ -1260,7 +1290,7 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--classical-bypass", default=None, help="Optional classical direct-proof module (must not import Theory) for net-compression anti-rebranding comparison")
     pa.add_argument("--output", default=None, help="Optional path to write discovery-receipt.json")
     pa.add_argument("--lean", default=None)
-    pa.add_argument("--timeout", type=int, default=90)
+    pa.add_argument("--timeout", type=int, default=180)
     pa.set_defaults(func=cmd_audit)
 
     pb = sub.add_parser("pack-blind", help="Export an anonymized read-only blind fertility kit")

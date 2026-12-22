@@ -42,7 +42,7 @@ enforced throughout Stroke 2:
 {
   "schema_version": 2,
   "skill": "discover-math-theory",
-  "skill_version": "0.2.0",
+  "skill_version": "0.2.1",
   "lean_version": "<lean --version banner>",
   "workspace_mode": "standalone | lake",
   "base_sha256": "<sha256 of Base.lean>",
@@ -69,7 +69,7 @@ stratification.
 Written by `discovery_harness.py audit --output discovery-receipt.json`:
 
 - `schema_version`: `2`
-- `skill`: `"discover-math-theory"`, `skill_version`: `"0.2.0"`
+- `skill`: `"discover-math-theory"`, `skill_version`: `"0.2.1"`
 - `mode`: `"diverge"` | `"converge"`
 - `workspace_mode`: `"standalone"` | `"lake"`
 - `status`: `"verified"` | `"failed"`
@@ -104,7 +104,8 @@ Written by `discovery_harness.py pack-blind --output-dir <blind-kit>`:
 - optional `ClassicalPriorArt.lean` + `prior-art-axioms.json` (read-only)
 - `Theory.lean` (read-only, frozen snapshot)
 - `BlindExtension.lean` (blank template)
-- `verify_blind.py` (standalone kernel + stratified axiom + reuse verifier, zero `maam` imports)
+- `verify_blind.py` (standalone kernel + fail-closed multi-line `#print axioms` + stratified prior-art allowlist + direct and transitive `Theory.lean` declaration reuse verifier, zero `maam` imports)
+  - Emits `status`, `extension_tokens`, `extension_theorems`, `theory_decls_reused_directly`, `theory_decl_direct_reuse_count`, `theory_decls_reused_transitively`, `theory_decl_transitive_reuse_count`, `theory_decl_transitive_reuse_ratio`, `theory_total_decls`, `compile_seconds`, `clean_axioms_checked`, and `allowed_prior_art_axioms_used`.
 - `blind-manifest.json` (SHA-256 digests of frozen sources; zero arm/origin metadata)
 
 ## 4. Downstream Read-Only MAAM Audit

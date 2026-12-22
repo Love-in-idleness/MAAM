@@ -93,6 +93,8 @@ class DiscoverMathTheorySkillTests(unittest.TestCase):
         self.assertIn("Stroke 3", skill_md)
         self.assertIn("ClassicalPriorArt.lean", skill_md)
         self.assertIn("hollow_theory_models_heavy_imbalance", skill_md)
+        self.assertIn("Pre-formalization multi-candidate ideation", skill_md)
+        self.assertIn("Optional Multi-Round Author–Reviewer Evolution Loop", skill_md)
 
         # Strictly enforce zero `maam` imports across all skill Python files
         for py in SKILL_DIR.rglob("*.py"):
@@ -368,6 +370,10 @@ end ModelsAndApplications
             vb_json = json.loads(p_vb.stdout)
             self.assertEqual(vb_json["status"], "verified")
             self.assertIn("reach2_iff_add2", vb_json["theory_decls_reused_directly"])
+            self.assertNotIn("stepRel", vb_json["theory_decls_reused_directly"])
+            self.assertIn("stepRel", vb_json["theory_decls_reused_transitively"])
+            self.assertNotIn("unused_ornament", vb_json["theory_decls_reused_transitively"])
+            self.assertAlmostEqual(vb_json["theory_decl_transitive_reuse_ratio"], 0.75)
 
     @unittest.skipUnless(LEAN_BIN is not None, "Lean toolchain not installed")
     def test_audited_prior_art_axioms_allowlist_and_tamper_guard(self):

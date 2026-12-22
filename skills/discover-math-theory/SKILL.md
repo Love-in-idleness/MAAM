@@ -42,11 +42,12 @@ Never ask a single pass to simultaneously *invent deep new math* and *minimize
 whole-package token count*. Execute the four explicit stages in strict order:
 
 ```text
-Stroke 1 (Diverge — open conceptual freedom, zero compactness penalty)
+Stroke 1 (Diverge — multi-candidate ideation & live literature screening, zero compactness penalty)
   -> Stroke 1.5 (Anti-Rebranding, Literature Prior-Art & Deep-Structure Gate)
   -> Freeze Flagships (flagships.json)
   -> Stroke 2 (Converge & Distil under frozen flagship kernel types)
-  -> Stroke 3 (Double-Blind Fertility Test & Read-Only Handoff)
+  -> Stroke 3 (Adversarial Zero-History Double-Blind Fertility Test & Read-Only Handoff)
+  -> [Optional] Stroke 3 -> Stroke 1/2 Author–Reviewer Evolution Pass (fresh blind re-check)
 ```
 
 Read [anti-rebranding-checklist.md](references/anti-rebranding-checklist.md)
@@ -83,7 +84,10 @@ Hard kernel policy across every stroke:
   depend ONLY on standard Lean 4 foundation axioms (`propext`,
   `Classical.choice`, `Quot.sound`) plus explicitly allowlisted, SHA-256-locked
   classical literature axioms declared in `prior-art-axioms.json` (if present).
-  All invoked prior-art axioms are transparently stratified in every receipt.
+  Both `discovery_harness.py` and `verify_blind.py` parse wrapped multi-line
+  `#print axioms` output **fail-closed** (erroring if any queried declaration is
+  missing from stdout) and transparently stratify all invoked prior-art axioms
+  in every receipt.
 
 ---
 
@@ -111,7 +115,16 @@ perturbations of `Base.lean` unless a genuinely deep phenomenon demands it.
    plus any available Mathlib / external libraries in the Lake environment).
    Everything already formalized or provided in `ClassicalPriorArt.lean` is a
    launching pad — never a target to rename or trivially wrap.
-2. **Choose a genuine conceptual move in `Theory.lean` (`namespace OriginalTheory`):**
+2. **Pre-formalization multi-candidate ideation & live literature screening:**
+   Before writing any Lean code, brainstorm **3–4 structurally distinct
+   candidate directions**. Actively screen each candidate against published
+   mathematics (using live web/literature search when available) and perform a
+   quick **algebraic collapse check** (does the proposed operator collapse to a
+   known closure, congruence, quotient, or published construction such as
+   Tarski Laplacians or contextual sheaves?). **Discard overlapping or
+   collapsible candidates before formalizing**, and record every rejected
+   candidate and reason in `<workspace>/novelty-audit.md`.
+3. **Choose a genuine conceptual move in `Theory.lean` (`namespace OriginalTheory`):**
    - Ask what the existing representation/geometric/logical framework *cannot see*
      or *cannot organize uniformly*, and invent a clean conceptual reformulation,
      ambient structure, invariant, or duality that resolves or illuminates it.
@@ -120,11 +133,14 @@ perturbations of `Base.lean` unless a genuinely deep phenomenon demands it.
      theorem, a general characterization or obstruction theorem, or a non-trivial
      structural transport/lifting engine) — **not** mere 1-line unfoldings or
      basic induction lemmas leaving all mathematical work to finite examples.
-3. **Construct at least 2 structurally distinct concrete realizations** in
+4. **Construct at least 2 structurally distinct concrete realizations** in
    `ModelsAndApplications.lean` (`namespace ModelsAndApplications`):
    - **Realization 1 (Non-Degenerate & Non-Classical / Beyond-Base Witness):**
      prove non-degeneracy and exhibit concrete mathematical behavior that goes
-     genuinely beyond the classical starting picture.
+     genuinely beyond the classical starting picture. Prefer **computable or
+     explicit infinite witnesses proved directly without black-box existence
+     axioms** from `ClassicalPriorArt.lean`; reserve prior-art axioms for
+     genuinely deep cross-domain bridges or contrapositive obstructions.
    - **Realization 2 (Structurally Distinct / Infinite Preferred):** construct a
      qualitatively different concrete realization (preferably infinite or
      categorical/functional) demonstrating that the framework scales beyond a
@@ -133,7 +149,7 @@ perturbations of `Base.lean` unless a genuinely deep phenomenon demands it.
      classical world (`Base.lean` / Mathlib / `ClassicalPriorArt.lean`) embeds as
      a special case, interacts functorially, or hits a provable obstruction
      against `OriginalTheory`.
-4. Verify clean compilation and axiom discipline (ignoring token/reuse metrics
+5. Verify clean compilation and axiom discipline (ignoring token/reuse metrics
    during Stroke 1):
 
 ```bash
@@ -263,15 +279,32 @@ python3 /path/to/discover-math-theory/scripts/discovery_harness.py pack-blind \
   --output-dir /path/to/blind-kit
 ```
 
-Hand `/path/to/blind-kit` to a **fresh zero-history reviewer agent** (or a
-separate DSH session) with three tasks:
+Hand `/path/to/blind-kit` to a **fresh zero-history adversarial reviewer agent**
+(never showing `ModelsAndApplications.lean` or `novelty-audit.md`) with three
+mandates:
 1. Build an unseen **rich/infinite concrete realization** instantiating
    `Theory.lean`.
 2. Prove **cross-domain interaction theorems** connecting `Theory.lean` to
-   external structures in `Base.lean` / Mathlib.
-3. Deliver a candid blind peer review scoring: (a) non-textbook originality &
-   anti-rebranding (checking literature prior art & irreducibility),
+   external structures in `Base.lean` / Mathlib / `ClassicalPriorArt.lean`,
+   testing whether `Theory.lean` generates **unpredicted new theorems** (tracked
+   via both direct and transitive reuse in `verify_blind.py`).
+3. Conduct an **adversarial literature & structure debunking audit** (using live
+   literature search when available): actively attempt to reduce `Theory.lean`
+   primitives to classical definitions in Lean 4, expose concealed
+   non-constructivity (e.g., transfinite `sSup` hidden inside an allegedly
+   constructive closure) or interface/reducibility friction, and deliver a candid
+   blind peer review scoring: (a) non-textbook originality & anti-rebranding,
    (b) conceptual & proof depth, and (c) fertility & interface ergonomics.
+
+### Optional Multi-Round Author–Reviewer Evolution Loop
+
+When Stroke 3's adversarial review uncovers genuine technical weaknesses
+(redundant primitives, uninstantiated higher cells, reducibility friction, or
+unexpected structural consequences such as a classical collapse boundary), feed
+those concrete critiques back into a new version (`v2`) of `Theory.lean` and
+`ModelsAndApplications.lean`, re-freeze flagships, and evaluate the revised
+theory with a **fresh zero-history blind reviewer** on unseen realizations so
+revisions never contaminate held-out fertility testing.
 
 Finally, hand the finished workspace (or `blind-kit` after completion) directly
 to downstream read-only evaluators (such as `python3 -m maam audit-project`) for
