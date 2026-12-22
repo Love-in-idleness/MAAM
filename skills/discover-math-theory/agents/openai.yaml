@@ -1,0 +1,4 @@
+interface:
+  display_name: "Discover Math Theory"
+  short_description: "Dual-stroke Lean 4 mathematical theory discovery (Diverge -> Anti-Rebrand & Deep-Structure Gate -> Flagship-Frozen Converge -> Blind Fertility)"
+  default_prompt: "Use $discover-math-theory to discover and formalize genuinely new mathematical frameworks, dualities, invariants, or conceptual shifts in Lean 4, pass the prior-art, irreducibility, and deep-structure gate, freeze flagship theorems, distil whole-package structure, and prepare a double-blind fertility kit."
