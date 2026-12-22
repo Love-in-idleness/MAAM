@@ -1,6 +1,6 @@
 # 项目架构与多后端解耦说明
 
-[English](ARCHITECTURE.md) | [首页](../README.zh-CN.md) | [AnTT 后端说明](ANTT_BACKEND.zh-CN.md) | [独立证明压缩 Skill](PROOF_COMPRESSION_SKILL.zh-CN.md)
+[English](ARCHITECTURE.md) | [首页](../README.zh-CN.md) | [AnTT 后端说明](ANTT_BACKEND.zh-CN.md) | [证明压缩 Skill](PROOF_COMPRESSION_SKILL.zh-CN.md) | [理论发现 Skill](DISCOVER_MATH_THEORY_SKILL.zh-CN.md)
 
 MAAM 将**数学评价原理**与**具体证明助手实现**（`Lean 4`、`AnTT`）彻底解耦，同时保持**证明生产**、**证明压缩**、**只读评价**与**历史档案**四条管道彼此独立。
 
@@ -17,7 +17,7 @@ MAAM 的数学核心（`T0`/`I0`/`I1`、PageRank、整包计费、摊销曲线�
 | 管道 | 位置 | 职责 | 解耦契约 |
 | --- | --- | --- | --- |
 | **1. 证明生产与迁移** | 任意外部求解器、人类作者或 [skills/evaluate-theory-package/](../skills/evaluate-theory-package/SKILL.md) | 产出可编译的形式化证明与候选理论包，在外部记录模型与调用成本 | `maam/` 核心包零内置供应商 SDK 与 API 计费状态机 |
-| **2. 证明压缩与重构** | [skills/compress-lean-proofs/](../skills/compress-lean-proofs/SKILL.md)（由 [.agents/skills.json](../.agents/skills.json) 自动发现） | 死声明裁剪、冗余导入收敛、局部重写、Clean-Room 盲盒重证、跨模块共享引理抽取及内核等价门禁（`VerifyEquiv.lean`） | 零 `maam` 导入；统一输出 `module_syntax_tokens` 与只读 `study.json` |
+| **2. 独立 Lean 4 Skills（证明压缩与理论发现）** | [skills/compress-lean-proofs/](../skills/compress-lean-proofs/SKILL.md) 与 [skills/discover-math-theory/](../skills/discover-math-theory/SKILL.md)（由 [.agents/skills.json](../.agents/skills.json) 自动发现） | 证明压缩与重构（死声明裁剪、Clean-Room 盲盒重证、共享引理抽取、`VerifyEquiv.lean`）及双冲程数学理论发现（预形式化文献查重、深结构反重命名门禁、SHA-256 先验公理白名单、旗舰内核锁与对抗式双盲繁殖力验证包） | 零 `maam` 导入；统一输出 `module_syntax_tokens` 与只读 JSON 交接包（`study.json`、`discovery-receipt.json`、`blind-kit/`） |
 | **3. 只读多后端评价引擎（`maam/`）** | [maam/](../maam/) 核心 + [maam/backends/lean/](../maam/backends/lean/) + [maam/backends/antt/](../maam/backends/antt/) | 计算 `T0`/`I0`/`I1`/`E_F`、统一 `export-corpus` 与 `audit-project`、`precompression`、`mine-macros`、Palomar/`comparator` 适配与跨论文 `external-reuse` | 纯只读评价器；语言无关核心绝不直接导入具体后端 |
 | **4. 历史实验与发布归档** | `archive/experiments` 分支、`v0.1.0` 标签、GitHub Releases（`v0.2.0`+） | 在 `main` 之外永久保存历史 `experiments/`、原始 `results/`、完整 `reports/` 与拆分前控制器（`v0.1.0`） | 以输入数据 SHA-256 与账本重算校验 |
 

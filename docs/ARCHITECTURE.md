@@ -1,6 +1,6 @@
 # Architecture & Pipeline Separation
 
-[简体中文](ARCHITECTURE.zh-CN.md) | [README](../README.md) | [AnTT Backend](ANTT_BACKEND.md) | [Standalone Proof Compression Skill](PROOF_COMPRESSION_SKILL.md)
+[简体中文](ARCHITECTURE.zh-CN.md) | [README](../README.md) | [AnTT Backend](ANTT_BACKEND.md) | [Proof Compression Skill](PROOF_COMPRESSION_SKILL.md) | [Theory Discovery Skill](DISCOVER_MATH_THEORY_SKILL.md)
 
 MAAM separates **mathematical evaluation principles** from **proof-assistant implementations** (`Lean 4`, `AnTT`), and separates **proof production**, **proof compression**, **read-only evaluation**, and **historical archives** into four independent pipelines.
 
@@ -17,7 +17,7 @@ MAAM's mathematical engine (`T0`/`I0`/`I1`, PageRank, whole-package accounting, 
 | Pipeline | Location | Responsibility | Coupling Contract |
 | --- | --- | --- | --- |
 | **1. Proof Production / Migration** | External solvers, humans, or [skills/evaluate-theory-package/](../skills/evaluate-theory-package/SKILL.md) | Produce compilable formal proofs and candidate theory packages; track provider usage externally | Zero provider SDKs or API billing inside `maam/` |
-| **2. Proof Compression & Refactoring** | [skills/compress-lean-proofs/](../skills/compress-lean-proofs/SKILL.md) (auto-discovered via [.agents/skills.json](../.agents/skills.json)) | Dead-declaration tree-shaking, import minimization, local rewrites, Clean-Room blind re-proving, shared-lemma extraction, and kernel equivalence (`VerifyEquiv.lean`) | Zero `maam` imports; emits unified `module_syntax_tokens` and read-only `study.json` |
+| **2. Standalone Lean 4 Skills (Compression & Theory Discovery)** | [skills/compress-lean-proofs/](../skills/compress-lean-proofs/SKILL.md) & [skills/discover-math-theory/](../skills/discover-math-theory/SKILL.md) (auto-discovered via [.agents/skills.json](../.agents/skills.json)) | Proof compression/refactoring (`VerifyEquiv.lean`, Clean-Room re-proving, shared-lemma extraction) and Dual-Stroke mathematical theory discovery (pre-formalization literature screening, deep-structure anti-rebranding self-checks, SHA-256-locked prior-art allowlists, flagship kernel locks, adversarial blind fertility kits) | Zero `maam` imports; emit unified `module_syntax_tokens` and read-only JSON receipts (`study.json`, `discovery-receipt.json`, `blind-kit/`) |
 | **3. Read-Only Multi-Backend Evaluation Engine (`maam/`)** | [maam/](../maam/) core + [maam/backends/lean/](../maam/backends/lean/) + [maam/backends/antt/](../maam/backends/antt/) | Compute `T0`/`I0`/`I1`/`E_F`, multi-backend `export-corpus` & `audit-project`, `precompression`, `mine-macros`, Palomar/`comparator` ingestion, and cross-paper `external-reuse` | Pure read-only evaluator; language-neutral core never imports concrete backends directly |
 | **4. Historical Studies & Releases** | Branch `archive/experiments`, Git tag `v0.1.0`, GitHub Releases (`v0.2.0`+) | Preserve immutable historical `experiments/`, raw `results/`, full `reports/`, and pre-split controllers (`v0.1.0`) off `main` | Verified via data SHA-256 fingerprints and accounting replay |
 
