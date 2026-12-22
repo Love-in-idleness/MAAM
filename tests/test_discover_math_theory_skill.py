@@ -148,6 +148,29 @@ class DiscoverMathTheorySkillTests(unittest.TestCase):
         self.assertEqual(diag["risk_level"], "moderate")
         self.assertEqual(diag["summary_signals"]["top5_substantive_theorem_hubs"], 0)
 
+    def test_multiline_print_axioms_parser_catches_wrapped_forbidden_and_prior_axioms(self):
+        sys.path.insert(0, str(HARNESS.parent))
+        import discovery_harness as dh
+
+        wrapped = (
+            "'OriginalTheory.main_thm' depends on axioms: [propext,\n"
+            " Classical.choice,\n"
+            " ClassicalPriorArt.johnstone_nonspatial_locale_exists,\n"
+            " Quot.sound]\n"
+            "'OriginalTheory.bad_thm' depends on axioms: [propext,\n"
+            " Classical.choice,\n"
+            " sorryAx,\n"
+            " Quot.sound]\n"
+            "'OriginalTheory.pure_def' does not depend on any axioms\n"
+        )
+        all_ax, bad_ax, prior_used = dh.parse_print_axioms_output(
+            wrapped,
+            allowed_prior_axioms={"ClassicalPriorArt.johnstone_nonspatial_locale_exists"},
+        )
+        self.assertEqual(len(all_ax), 3)
+        self.assertEqual(prior_used, ["ClassicalPriorArt.johnstone_nonspatial_locale_exists"])
+        self.assertEqual(bad_ax, {"OriginalTheory.bad_thm": ["sorryAx"]})
+
     @unittest.skipUnless(LEAN_BIN is not None, "Lean toolchain not installed")
     def test_dual_stroke_freeze_converge_tamper_and_blind_kit(self):
         with tempfile.TemporaryDirectory(prefix="test-dmt-") as td:

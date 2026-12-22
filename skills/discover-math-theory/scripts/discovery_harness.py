@@ -334,6 +334,31 @@ def verify_flagship_kernel_type(
     return False, (proc.stdout + proc.stderr).strip()
 
 
+def parse_print_axioms_output(
+    stdout: str,
+    allowed_prior_axioms: set[str] | None = None,
+) -> tuple[dict[str, list[str]], dict[str, list[str]], list[str]]:
+    """Parse Lean `#print axioms` output robustly across wrapped multi-line axiom lists."""
+    prior_set = set(allowed_prior_axioms or ())
+    permitted = ALLOWED_FOUNDATION_AXIOMS | prior_set
+    all_ax: dict[str, list[str]] = {}
+    bad_ax: dict[str, list[str]] = {}
+    prior_used: set[str] = set()
+    for m0 in re.finditer(r"'([^']+)' does not depend on any axioms", stdout):
+        all_ax[m0.group(1)] = []
+    for m1 in re.finditer(r"'([^']+)' depends on axioms:\s*\[([^\]]*)\]", stdout, re.S):
+        nm = m1.group(1)
+        axs = [a.strip() for a in m1.group(2).split(",") if a.strip()]
+        all_ax[nm] = axs
+        for a in axs:
+            if a in prior_set:
+                prior_used.add(a)
+        bad = [a for a in axs if a not in permitted]
+        if bad:
+            bad_ax[nm] = bad
+    return all_ax, bad_ax, sorted(prior_used)
+
+
 def check_axioms(
     tmp: Path,
     exe: str,
@@ -345,8 +370,6 @@ def check_axioms(
 ) -> tuple[dict[str, list[str]], dict[str, list[str]], list[str]]:
     if not decl_names:
         return {}, {}, []
-    prior_set = set(allowed_prior_axioms or ())
-    permitted = ALLOWED_FOUNDATION_AXIOMS | prior_set
     lines = [f"import {m.replace('.lean', '')}" for m in modules] + [""]
     for nm in decl_names:
         lines.append(f"#print axioms {nm}")
@@ -355,26 +378,11 @@ def check_axioms(
     proc = subprocess.run([exe, str(p)], cwd=tmp, env=env, capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0:
         raise RuntimeError(f"Axiom audit failed:\n{(proc.stdout + proc.stderr).strip()}")
-    all_ax: dict[str, list[str]] = {}
-    bad_ax: dict[str, list[str]] = {}
-    prior_used: set[str] = set()
-    for ln in proc.stdout.splitlines():
-        s = ln.strip()
-        m0 = re.match(r"^'([^']+)' does not depend on any axioms$", s)
-        if m0:
-            all_ax[m0.group(1)] = []
-            continue
-        m1 = re.match(r"^'([^']+)' depends on axioms: \[(.*)\]$", s)
-        if m1:
-            axs = [a.strip() for a in m1.group(2).split(",") if a.strip()]
-            all_ax[m1.group(1)] = axs
-            for a in axs:
-                if a in prior_set:
-                    prior_used.add(a)
-            bad = [a for a in axs if a not in permitted]
-            if bad:
-                bad_ax[m1.group(1)] = bad
-    return all_ax, bad_ax, sorted(prior_used)
+    all_ax, bad_ax, prior_used = parse_print_axioms_output(proc.stdout, allowed_prior_axioms)
+    missing = [nm for nm in decl_names if nm not in all_ax]
+    if missing:
+        raise RuntimeError(f"Axiom audit missed {len(missing)} declaration(s) in `#print axioms` output: {missing[:5]}")
+    return all_ax, bad_ax, prior_used
 
 
 def compute_standalone_pagerank_hubs(
@@ -1120,19 +1128,24 @@ def main() -> int:
             print(f"AXIOM AUDIT FAILED:\\n{proc.stdout}\\n{proc.stderr}", file=sys.stderr)
             return 1
         permitted = ALLOWED_FOUNDATION | prior_allowed
-        bad, prior_used, checked = {}, set(), 0
-        for ln in proc.stdout.splitlines():
-            s = ln.strip()
-            if re.match(r"^'([^']+)' does not depend on any axioms$", s): checked += 1
-            m1 = re.match(r"^'([^']+)' depends on axioms: \\[(.*)\\]$", s)
-            if m1:
-                checked += 1
-                axs = [a.strip() for a in m1.group(2).split(",") if a.strip()]
-                for a in axs:
-                    if a in prior_allowed:
-                        prior_used.add(a)
-                b = [a for a in axs if a not in permitted]
-                if b: bad[m1.group(1)] = b
+        all_ax, bad, prior_used = {}, {}, set()
+        for m0 in re.finditer(r"'([^']+)' does not depend on any axioms", proc.stdout):
+            all_ax[m0.group(1)] = []
+        for m1 in re.finditer(r"'([^']+)' depends on axioms:\\s*\\[([^\\]]*)\\]", proc.stdout, re.S):
+            nm = m1.group(1)
+            axs = [a.strip() for a in m1.group(2).split(",") if a.strip()]
+            all_ax[nm] = axs
+            for a in axs:
+                if a in prior_allowed:
+                    prior_used.add(a)
+            b = [a for a in axs if a not in permitted]
+            if b:
+                bad[nm] = b
+        missing = [n for n in names if n not in all_ax]
+        if missing:
+            print(f"AXIOM AUDIT MISSED DECLARATIONS: {missing[:5]}", file=sys.stderr)
+            return 1
+        checked = len(all_ax)
         if bad:
             print(f"FORBIDDEN AXIOMS: {bad}", file=sys.stderr)
             return 1
