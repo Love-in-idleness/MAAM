@@ -1,6 +1,6 @@
 # Architecture & Pipeline Separation
 
-[简体中文](ARCHITECTURE.zh-CN.md) | [README](../README.md) | [AnTT Backend](ANTT_BACKEND.md) | [Proof Compression Skill](PROOF_COMPRESSION_SKILL.md) | [Theory Discovery Skill](DISCOVER_MATH_THEORY_SKILL.md)
+[简体中文](ARCHITECTURE.zh-CN.md) | [README](../README.md) | [AnTT Backend](ANTT_BACKEND.md) | [Proof Compression Skill](PROOF_COMPRESSION_SKILL.md) | [Theory Discovery Skill](DISCOVER_MATH_THEORY_SKILL.md) | [Agent Integration](AGENT_INTEGRATION.md)
 
 MAAM separates **mathematical evaluation principles** from **proof-assistant implementations** (`Lean 4`, `AnTT`), and separates **proof production**, **proof compression**, **read-only evaluation**, and **historical archives** into four independent pipelines.
 

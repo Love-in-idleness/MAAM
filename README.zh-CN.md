@@ -17,6 +17,19 @@ python -m maam export-corpus --backend antt --project /path/to/antt/lib --output
 
 第一条命令测量 `A ∧ B → B` 的给定证明，返回约化压缩指标 `T0 = 1` 与证明/命题长度比 `I0 = 4/3`；第二条对小型示例语料进行排序；后两条对 AnTT 工程执行无缓存内核审计与语料导出。所有指标均绑定于显式 `measurement_basis`、`kernel_build` 与原始边界，绝不跨后端静默比较。
 
+### Agent 一键接入（DSH / Codex / Antigravity）
+
+持久化安装后即可通过零第三方依赖的 MCP 服务与全套伴随 Skills 接入自带 Agent 运行时（无需额外配置大模型 API 密钥）：
+
+```bash
+uv tool install git+https://github.com/Love-in-idleness/MAAM.git   # 或在本地克隆后：pip install -e .
+maam-agents doctor --scope all
+maam-agents setup --client dsh --dsh-profile web --dry-run         # 亦支持 --client codex / antigravity
+maam-agents setup --client dsh --dsh-profile web --yes
+```
+
+详见 [统一 Agent 接入层指南（`maam_agents`）](docs/AGENT_INTEGRATION.zh-CN.md)（含 Antigravity 原生插件装配、DSH/Codex 无损配置、角色裁剪与免 MCP 的 CLI 兜底命令）。
+
 ## 文档导航
 
 ### 研究目标与架构
@@ -33,6 +46,7 @@ python -m maam export-corpus --backend antt --project /path/to/antt/lib --output
 - [证明预压缩与整包分账](docs/PROOF_PRECOMPRESSION.md) — 只读完整路线计量入口（`maam precompression --study ...`），共享模块计一次，区分可选采用、完整建库与已建库复用。
 - [独立证明压缩 Skill 指南](docs/PROOF_COMPRESSION_SKILL.zh-CN.md) — 零 `maam` 依赖的独立 Lean 4 证明压缩管线（`skills/compress-lean-proofs/`），支持死声明裁剪、冗余导入收敛、局部重写、Clean-Room 盲盒重证、跨模块共享引理抽取与向 MAAM 的只读交接。
 - [独立数学理论发现与反重命名验证 Skill 指南](docs/DISCOVER_MATH_THEORY_SKILL.zh-CN.md) — 零 `maam` 依赖的独立 Lean 4 双冲程理论发现与验证闭环（`skills/discover-math-theory/`），整合预形式化多候选文献查重、深结构反重命名门禁、SHA-256 锁定先验公理白名单、旗舰内核锁、对抗式零历史双盲繁殖力测试与向 MAAM 的只读交接。
+- [统一 Agent 接入层指南（`maam_agents`）](docs/AGENT_INTEGRATION.zh-CN.md) — 面向 **DSH**、**Codex** 与 **Antigravity** 的零第三方依赖 MCP 服务、同构 CLI 兜底、总控路由 Skill（`skills/maam-workbench/`）、分域 `doctor` 与无损 `setup` / Antigravity 原生插件装配（严格单向位于 `maam/` 与 `skills/` 之上）。
 - [跨论文理论包复用与多仓库 Lean 4 接入](docs/EXTERNAL_REUSE.zh-CN.md) — 面向外部 Lake 仓库群的跨论文复用发现、三类公理分层内核审计与整包压缩计量（`maam external-discover`、`maam external-reuse --verify-kernel`）。
 - [固定快照复现指南](docs/REPRODUCTION.zh-CN.md) — Mathlib 固定快照（`d167cc6dc962ab340507362ea2f4bcfcff44f01b`）与单子覆盖实验（[复现状态](results/reproduction_status.json)；完整 `reports/` 归档于 `archive/experiments` 分支与 `v0.2.0` Release）。
 

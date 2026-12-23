@@ -17,9 +17,23 @@ reproduction = ["numpy==2.3.5", "scipy==1.17.0", "matplotlib==3.10.8"]
 
 [project.scripts]
 maam = "maam.cli:main"
+maam-agents = "maam_agents.cli:main"
 
 [tool.setuptools]
-packages = ["maam", "maam.backends", "maam.backends.lean", "maam.backends.antt", "maam.legacy"]
+packages = ["maam", "maam.backends", "maam.backends.lean", "maam.backends.antt", "maam.legacy", "maam_agents"]
 
 [tool.setuptools.package-data]
 "maam.backends.lean" = ["Export.lean", "KernelAudit.lean", "MAAMSyntax.lean"]
+
+[tool.setuptools.data-files]
+"share/maam_agents/skills/maam-workbench" = ["skills/maam-workbench/SKILL.md"]
+"share/maam_agents/skills/maam-workbench/references" = ["skills/maam-workbench/references/*.md"]
+"share/maam_agents/skills/compress-lean-proofs" = ["skills/compress-lean-proofs/SKILL.md"]
+"share/maam_agents/skills/compress-lean-proofs/agents" = ["skills/compress-lean-proofs/agents/*.yaml"]
+"share/maam_agents/skills/compress-lean-proofs/lean" = ["skills/compress-lean-proofs/lean/*.lean"]
+"share/maam_agents/skills/compress-lean-proofs/references" = ["skills/compress-lean-proofs/references/*.md"]
+"share/maam_agents/skills/compress-lean-proofs/scripts" = ["skills/compress-lean-proofs/scripts/*.py"]
+"share/maam_agents/skills/discover-math-theory" = ["skills/discover-math-theory/SKILL.md"]
+"share/maam_agents/skills/discover-math-theory/agents" = ["skills/discover-math-theory/agents/*.yaml"]
+"share/maam_agents/skills/discover-math-theory/references" = ["skills/discover-math-theory/references/*.md"]
+"share/maam_agents/skills/discover-math-theory/scripts" = ["skills/discover-math-theory/scripts/*.py"]

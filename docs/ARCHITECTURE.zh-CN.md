@@ -1,6 +1,6 @@
 # 项目架构与多后端解耦说明
 
-[English](ARCHITECTURE.md) | [首页](../README.zh-CN.md) | [AnTT 后端说明](ANTT_BACKEND.zh-CN.md) | [证明压缩 Skill](PROOF_COMPRESSION_SKILL.zh-CN.md) | [理论发现 Skill](DISCOVER_MATH_THEORY_SKILL.zh-CN.md)
+[English](ARCHITECTURE.md) | [首页](../README.zh-CN.md) | [AnTT 后端说明](ANTT_BACKEND.zh-CN.md) | [证明压缩 Skill](PROOF_COMPRESSION_SKILL.zh-CN.md) | [理论发现 Skill](DISCOVER_MATH_THEORY_SKILL.zh-CN.md) | [统一 Agent 接入层](AGENT_INTEGRATION.zh-CN.md)
 
 MAAM 将**数学评价原理**与**具体证明助手实现**（`Lean 4`、`AnTT`）彻底解耦，同时保持**证明生产**、**证明压缩**、**只读评价**与**历史档案**四条管道彼此独立。
 

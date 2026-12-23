@@ -17,6 +17,19 @@ python -m maam export-corpus --backend antt --project /path/to/antt/lib --output
 
 The first command measures a supplied proof of `A ∧ B → B`, reporting reductive compression `T0 = 1` and proof-to-statement ratio `I0 = 4/3`. The second ranks a small synthetic corpus. All metrics depend on the chosen corpus, explicit `measurement_basis`, `kernel_build`, and primitive boundary.
 
+### Agent Integration (DSH / Codex / Antigravity)
+
+Install persistently and connect your preferred coding agent via MCP + bundled companion skills (no LLM API keys or third-party Python dependencies required):
+
+```bash
+uv tool install git+https://github.com/Love-in-idleness/MAAM.git   # or: pip install -e .
+maam-agents doctor --scope all
+maam-agents setup --client dsh --dsh-profile web --dry-run         # or --client codex / antigravity
+maam-agents setup --client dsh --dsh-profile web --yes
+```
+
+See [Unified Agent Integration (`maam_agents`)](docs/AGENT_INTEGRATION.md) for Antigravity native plugin installation, DSH/Codex lossless setup details, role scoping, and direct CLI fallback commands.
+
 ## Documentation
 
 ### Research Objective & Plan
@@ -33,6 +46,7 @@ The first command measures a supplied proof of `A ∧ B → B`, reporting reduct
 - [Proof Precompression & Portfolio Accounting](docs/PROOF_PRECOMPRESSION.md) — Read-only complete-route measurement (`maam precompression --study ...`), charging shared modules once across optional adoption, mandatory delivery, and installed reuse.
 - [Standalone Proof Compression Skill](docs/PROOF_COMPRESSION_SKILL.md) — Independent, zero-`maam`-dependency Lean 4 proof compression pipeline (`skills/compress-lean-proofs/`): dead-declaration tree-shaking, import minimization, local rewrites, Clean-Room re-proving, cross-module shared-lemma extraction, and read-only handoff to MAAM.
 - [Standalone Math Theory Discovery Skill](docs/DISCOVER_MATH_THEORY_SKILL.md) — Independent, zero-`maam`-dependency Lean 4 Dual-Stroke discovery & verification loop (`skills/discover-math-theory/`): pre-formalization multi-candidate literature screening, deep-structure anti-rebranding self-checks, SHA-256-locked prior-art axiom allowlists, flagship kernel locking, adversarial zero-history double-blind fertility testing, and read-only handoff to MAAM.
+- [Unified Agent Integration (`maam_agents`)](docs/AGENT_INTEGRATION.md) — Zero-dependency MCP stdio server, identical CLI fallback, routing skill (`skills/maam-workbench/`), scoped `doctor`, and lossless `setup` / Antigravity plugin bundler for **DSH**, **Codex**, and **Antigravity** (strictly one-way above `maam/` and `skills/`).
 - [Cross-Paper Reuse & External Lean 4 Repositories](docs/EXTERNAL_REUSE.md) — Multi-repository Lake discovery, stratified foundation/assumption/sorry kernel auditing, and cross-paper whole-package compression (`maam external-discover`, `maam external-reuse --verify-kernel`).
 - [Fixed-Snapshot Reproduction](docs/REPRODUCTION.md) — Mathlib snapshot (`d167cc6dc962ab340507362ea2f4bcfcff44f01b`) and monoid coverage experiments ([status](results/reproduction_status.json); full `reports/` archived on branch `archive/experiments` and Release `v0.2.0`).
 
